@@ -59,9 +59,9 @@ npm -v
 
 ---
 
-## Save Data, Starter Queue & SRS
+## Save Data, Fresh Start & SRS
 
-- **Starter Review Queue**: On your first visit, a 10-card starter review queue is seeded so you can test multi-kanji stroke animations, dotted sentence spoilers, and SRS grading immediately. To start completely fresh, open the hamburger menu (`≡`) and click **Reset Progress**.
+- **Clean Start**: New users start completely blank in **Learning Select** with zero pre-loaded cards. To wipe all saved progress, queues, and preferences back to blank at any time, open the hamburger menu (`≡`) and click **Reset All**.
 - **Learning Flow**: Choose kanji readings in **Learning Select** (organized by WaniKani Levels 1–60 using vocabulary shared by WaniKani and Bunpro) and complete them in **Learning Mode**. Graduated cards follow the SRS schedule from their completion timestamp (`Beginner 1` 4h → `Beginner 2` 8h → `Beginner 3` 1d → `Beginner 4` 2d → `Intermediate 1` 1w → `Intermediate 2` 2w → `Expert` 4w → `Mastered`).
 - **Cram Mode**: Open **Menu → Cram Mode** (or click **Cram** from the selection screen) to pick any cards and drill them like a review queue without changing any SRS levels or timers.
 - **JSON Backup (Import / Export)**: Open the hamburger menu (`≡`) and use **Export Save Data** to download a `.json` backup of your SRS records, queued learning cards, and display preferences, or **Import Save Data** to load a `.json` save file or pasted JSON.

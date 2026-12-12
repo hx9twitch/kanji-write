@@ -23,7 +23,6 @@ import {
   selectNextReviewCardId,
 } from './utils/srs';
 import {
-  createRandomReviewTestPool,
   ensureSegmentUnits,
   pickRandomSentence,
 } from './utils/datasetBuilder';
@@ -92,24 +91,10 @@ function buildEmptySession(): PersistedSession {
   };
 }
 
-function buildInitialSession(): PersistedSession {
-  const { cardsById, srsById } = createRandomReviewTestPool(10);
-  return {
-    cardsById,
-    srsById,
-    activeReviewId: selectNextReviewCardId(srsById),
-    learningQueue: [],
-    learningInitialCount: 0,
-    cramQueue: [],
-    cramInitialCount: 0,
-    cramSourceCards: [],
-  };
-}
-
 function loadSession(): PersistedSession {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return buildInitialSession();
+    if (!raw) return buildEmptySession();
     const parsed = JSON.parse(raw) as Partial<PersistedSession>;
     const cardsById = parsed.cardsById ?? {};
     const rawSrsById = parsed.srsById ?? {};
@@ -151,7 +136,7 @@ function loadSession(): PersistedSession {
       cramSourceCards,
     };
   } catch {
-    return buildInitialSession();
+    return buildEmptySession();
   }
 }
 
@@ -176,6 +161,7 @@ export default function App() {
   const [replayCount, setReplayCount] = useState(0);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  const [isResetAllModalOpen, setIsResetAllModalOpen] = useState(false);
   const [importJsonText, setImportJsonText] = useState('');
   const [importError, setImportError] = useState<string | null>(null);
   const [turnToken, setTurnToken] = useState(0);
@@ -520,8 +506,22 @@ export default function App() {
     });
   }, []);
 
-  const handleReset = useCallback(() => {
+  const handleOpenResetAllModal = useCallback(() => {
+    setIsMenuOpen(false);
+    setIsResetAllModalOpen(true);
+  }, []);
+
+  const handleConfirmResetAll = useCallback(() => {
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(PREFS_STORAGE_KEY);
+    } catch {
+      // Ignore storage removal failures in restricted environments
+    }
     setSession(buildEmptySession());
+    setShowFurigana(true);
+    setShowStrokeNumbers(true);
+    setHighlightTargetYellow(false);
     setView('learning_select');
     setLastSentenceByCard({});
     setNow(Date.now());
@@ -530,6 +530,7 @@ export default function App() {
     setReplayCount(0);
     setRevealedSentenceUnits(new Set());
     setRevealedAnswerKanji(new Set());
+    setIsResetAllModalOpen(false);
     setIsMenuOpen(false);
   }, []);
 
@@ -658,6 +659,13 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isResetAllModalOpen) {
+        if (event.key === 'Escape') {
+          setIsResetAllModalOpen(false);
+        }
+        return;
+      }
+
       if (isImportModalOpen) {
         if (event.key === 'Escape') {
           setIsImportModalOpen(false);
@@ -715,6 +723,7 @@ export default function App() {
   }, [
     view,
     activeFlashcard,
+    isResetAllModalOpen,
     isImportModalOpen,
     isMenuOpen,
     isRevealed,
@@ -970,10 +979,10 @@ export default function App() {
           <button
             type="button"
             role="menuitem"
-            onClick={handleReset}
-            className="w-full text-left px-3 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 rounded-lg transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+            onClick={handleOpenResetAllModal}
+            className="w-full text-left px-3 py-2.5 text-sm font-medium text-red-600 hover:bg-red-50 hover:text-red-700 rounded-lg transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700"
           >
-            Reset Progress
+            Reset All
           </button>
         </div>
       )}
@@ -1060,6 +1069,49 @@ export default function App() {
       </div>
     ) : null;
 
+  const renderResetAllModal = () =>
+    isResetAllModalOpen ? (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="reset-all-dialog-title"
+        className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[1px] flex items-center justify-center p-4"
+        onClick={() => setIsResetAllModalOpen(false)}
+      >
+        <div
+          className="w-full max-w-sm bg-white border border-slate-200 rounded-2xl shadow-xl p-6"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <h3
+            id="reset-all-dialog-title"
+            className="text-base font-semibold text-slate-900"
+          >
+            Reset All Data?
+          </h3>
+          <p className="mt-2 text-sm text-slate-600 leading-relaxed">
+            This will permanently clear all learned cards, SRS levels, review timers, queued
+            sessions, and preferences, returning the app to a blank state.
+          </p>
+          <div className="mt-5 flex items-center justify-end gap-2.5">
+            <button
+              type="button"
+              onClick={() => setIsResetAllModalOpen(false)}
+              className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleConfirmResetAll}
+              className="px-4 py-2 text-xs font-semibold rounded-lg bg-red-600 text-white hover:bg-red-700 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700"
+            >
+              Reset All
+            </button>
+          </div>
+        </div>
+      </div>
+    ) : null;
+
   if (view === 'learning_select' || view === 'cram_select') {
     return (
       <>
@@ -1072,6 +1124,7 @@ export default function App() {
           onResetCard={handleResetCard}
         />
         {renderImportModal()}
+        {renderResetAllModal()}
       </>
     );
   }
@@ -1084,6 +1137,7 @@ export default function App() {
           onNavigate={switchView}
         />
         {renderImportModal()}
+        {renderResetAllModal()}
       </>
     );
   }
@@ -1096,6 +1150,7 @@ export default function App() {
           onNavigate={switchView}
         />
         {renderImportModal()}
+        {renderResetAllModal()}
       </>
     );
   }
@@ -1293,10 +1348,10 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={handleReset}
-                  className="px-5 py-2.5 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                  onClick={handleOpenResetAllModal}
+                  className="px-5 py-2.5 text-sm font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded-xl transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700"
                 >
-                  Reset Progress
+                  Reset All
                 </button>
               </div>
             </div>
@@ -1426,6 +1481,7 @@ export default function App() {
         </footer>
       )}
       {renderImportModal()}
+      {renderResetAllModal()}
     </div>
   );
 }
