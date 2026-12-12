@@ -6,8 +6,10 @@ import { SRS_STAGE_LABELS } from '../utils/srs';
 
 interface LearningSelectScreenProps {
   headerLeft: React.ReactNode;
+  mode?: 'learning' | 'cram';
   srsById: Record<string, SRSCardState>;
   onStartLearning: (cards: FlashcardData[]) => void;
+  onStartCram: (cards: FlashcardData[]) => void;
   onResetCard: (cardId: string) => void;
 }
 
@@ -15,8 +17,10 @@ const ALL_LEVELS = Array.from({ length: 60 }, (_, idx) => idx + 1);
 
 export function LearningSelectScreen({
   headerLeft,
+  mode = 'learning',
   srsById,
   onStartLearning,
+  onStartCram,
   onResetCard,
 }: LearningSelectScreenProps) {
   const [selectedLevel, setSelectedLevel] = useState<number>(1);
@@ -90,6 +94,16 @@ export function LearningSelectScreen({
     });
   };
 
+  const handleSelectFilteredInLevel = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      for (const card of filteredCards) {
+        next.add(card.id);
+      }
+      return next;
+    });
+  };
+
   const handleClearSelection = () => {
     setSelectedIds(new Set());
   };
@@ -106,6 +120,11 @@ export function LearningSelectScreen({
   const handleLaunch = () => {
     if (selectedCards.length === 0) return;
     onStartLearning(selectedCards);
+  };
+
+  const handleLaunchCram = () => {
+    if (selectedCards.length === 0) return;
+    onStartCram(selectedCards);
   };
 
   const handleConfirmReset = () => {
@@ -135,10 +154,14 @@ export function LearningSelectScreen({
 
             <button
               type="button"
-              onClick={handleSelectUnlearnedInLevel}
+              onClick={
+                mode === 'cram' ? handleSelectFilteredInLevel : handleSelectUnlearnedInLevel
+              }
               className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:text-slate-900 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
             >
-              Select Unlearned in Level {selectedLevel}
+              {mode === 'cram'
+                ? `Select ${filter === 'learned' ? 'Learned' : filter === 'not_learned' ? 'Unlearned' : 'All'} in Level ${selectedLevel}`
+                : `Select Unlearned in Level ${selectedLevel}`}
             </button>
 
             {selectedIds.size > 0 && (
@@ -151,14 +174,36 @@ export function LearningSelectScreen({
               </button>
             )}
 
-            <button
-              type="button"
-              disabled={selectedCards.length === 0}
-              onClick={handleLaunch}
-              className="px-5 py-2 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 transition-colors whitespace-nowrap shrink-0 font-mono tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
-            >
-              Start Learning ({selectedCards.length})
-            </button>
+            {mode === 'cram' ? (
+              <button
+                type="button"
+                disabled={selectedCards.length === 0}
+                onClick={handleLaunchCram}
+                className="px-5 py-2 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 transition-colors whitespace-nowrap shrink-0 font-mono tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+              >
+                Start Cram ({selectedCards.length})
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={selectedCards.length === 0}
+                  onClick={handleLaunchCram}
+                  className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:text-slate-900 hover:bg-slate-50 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 font-mono tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                >
+                  Cram ({selectedCards.length})
+                </button>
+
+                <button
+                  type="button"
+                  disabled={selectedCards.length === 0}
+                  onClick={handleLaunch}
+                  className="px-5 py-2 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 transition-colors whitespace-nowrap shrink-0 font-mono tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                >
+                  Start Learning ({selectedCards.length})
+                </button>
+              </>
+            )}
           </div>
         </div>
 

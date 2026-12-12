@@ -89,6 +89,8 @@ export type AppView =
   | 'review'
   | 'learning_select'
   | 'learning'
+  | 'cram_select'
+  | 'cram'
   | 'instructions'
   | 'credits';
 

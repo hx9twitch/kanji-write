@@ -74,6 +74,9 @@ interface PersistedSession {
   activeReviewId: string | null;
   learningQueue: FlashcardData[];
   learningInitialCount: number;
+  cramQueue: FlashcardData[];
+  cramInitialCount: number;
+  cramSourceCards: FlashcardData[];
 }
 
 function buildEmptySession(): PersistedSession {
@@ -83,6 +86,9 @@ function buildEmptySession(): PersistedSession {
     activeReviewId: null,
     learningQueue: [],
     learningInitialCount: 0,
+    cramQueue: [],
+    cramInitialCount: 0,
+    cramSourceCards: [],
   };
 }
 
@@ -94,6 +100,9 @@ function buildInitialSession(): PersistedSession {
     activeReviewId: selectNextReviewCardId(srsById),
     learningQueue: [],
     learningInitialCount: 0,
+    cramQueue: [],
+    cramInitialCount: 0,
+    cramSourceCards: [],
   };
 }
 
@@ -115,6 +124,8 @@ function loadSession(): PersistedSession {
     }
 
     const learningQueue = Array.isArray(parsed.learningQueue) ? parsed.learningQueue : [];
+    const cramQueue = Array.isArray(parsed.cramQueue) ? parsed.cramQueue : [];
+    const cramSourceCards = Array.isArray(parsed.cramSourceCards) ? parsed.cramSourceCards : [];
     const now = Date.now();
     const activeValid =
       parsed.activeReviewId &&
@@ -132,6 +143,12 @@ function loadSession(): PersistedSession {
         typeof parsed.learningInitialCount === 'number'
           ? parsed.learningInitialCount
           : learningQueue.length,
+      cramQueue,
+      cramInitialCount:
+        typeof parsed.cramInitialCount === 'number'
+          ? parsed.cramInitialCount
+          : cramQueue.length,
+      cramSourceCards,
     };
   } catch {
     return buildInitialSession();
@@ -254,9 +271,16 @@ export default function App() {
     : null;
 
   const currentLearningCard = session.learningQueue[0] ?? null;
+  const currentCramCard = session.cramQueue[0] ?? null;
 
   const activeFlashcard =
-    view === 'learning' ? currentLearningCard : view === 'review' ? currentReviewCard : null;
+    view === 'learning'
+      ? currentLearningCard
+      : view === 'cram'
+        ? currentCramCard
+        : view === 'review'
+          ? currentReviewCard
+          : null;
 
   // Pick a random sentence whenever a card is newly shown (stable while flipping/toggling)
   const activeSentence: CardSentence | null = useMemo(() => {
@@ -267,15 +291,23 @@ export default function App() {
   }, [activeFlashcard?.id, turnToken]);
 
   const otherReviewCardIds = useMemo(() => {
-    if (view !== 'review' || !activeFlashcard) return new Set<string>();
+    if (!activeFlashcard) return new Set<string>();
     const set = new Set<string>();
-    for (const c of dueReviewCards) {
-      if (c.id !== activeFlashcard.id) {
-        set.add(c.id);
+    if (view === 'review') {
+      for (const c of dueReviewCards) {
+        if (c.id !== activeFlashcard.id) {
+          set.add(c.id);
+        }
+      }
+    } else if (view === 'cram') {
+      for (const c of session.cramQueue) {
+        if (c.id !== activeFlashcard.id) {
+          set.add(c.id);
+        }
       }
     }
     return set;
-  }, [view, activeFlashcard, dueReviewCards]);
+  }, [view, activeFlashcard, dueReviewCards, session.cramQueue]);
 
   const targetUnits = useMemo(() => {
     if (!activeSentence) return [];
@@ -379,6 +411,51 @@ export default function App() {
       advanceTurn(shownCard, shownSentence);
     },
     [currentLearningCard, activeSentence, advanceTurn]
+  );
+
+  const handleStartCram = useCallback((cards: FlashcardData[]) => {
+    if (cards.length === 0) return;
+    setSession((prev) => ({
+      ...prev,
+      cramQueue: cards,
+      cramInitialCount: cards.length,
+      cramSourceCards: cards,
+    }));
+    setView('cram');
+    setNow(Date.now());
+    setTurnToken((t) => t + 1);
+    setIsRevealed(false);
+    setReplayCount(0);
+    setRevealedSentenceUnits(new Set());
+    setRevealedAnswerKanji(new Set());
+    setIsMenuOpen(false);
+  }, []);
+
+  const handleCramAnswer = useCallback(
+    (rating: 'correct' | 'incorrect') => {
+      const shownCard = currentCramCard;
+      const shownSentence = activeSentence;
+      setSession((prev) => {
+        const current = prev.cramQueue[0];
+        if (!current) return prev;
+        const remaining = prev.cramQueue.slice(1);
+
+        if (rating === 'incorrect') {
+          return {
+            ...prev,
+            cramQueue: [...remaining, current],
+          };
+        }
+
+        // Cramming never touches SRS state or review schedule
+        return {
+          ...prev,
+          cramQueue: remaining,
+        };
+      });
+      advanceTurn(shownCard, shownSentence);
+    },
+    [currentCramCard, activeSentence, advanceTurn]
   );
 
   const handleReviewAnswer = useCallback(
@@ -536,6 +613,9 @@ export default function App() {
         activeReviewId: hydrated.activeReviewId,
         learningQueue: hydrated.learningQueue,
         learningInitialCount: hydrated.learningInitialCount,
+        cramQueue: [],
+        cramInitialCount: 0,
+        cramSourceCards: [],
       });
 
       if (hydrated.preferences) {
@@ -600,6 +680,7 @@ export default function App() {
 
       if (
         view === 'learning_select' ||
+        view === 'cram_select' ||
         view === 'instructions' ||
         view === 'credits' ||
         !activeFlashcard
@@ -613,10 +694,12 @@ export default function App() {
       } else if (event.key === '1' || event.key === 'ArrowLeft') {
         event.preventDefault();
         if (view === 'learning') handleLearningAnswer('incorrect');
+        else if (view === 'cram') handleCramAnswer('incorrect');
         else handleReviewAnswer('incorrect');
       } else if (event.key === '2' || event.key === 'ArrowRight') {
         event.preventDefault();
         if (view === 'learning') handleLearningAnswer('correct');
+        else if (view === 'cram') handleCramAnswer('correct');
         else handleReviewAnswer('correct');
       } else if (event.key === 'f' || event.key === 'F') {
         event.preventDefault();
@@ -636,11 +719,13 @@ export default function App() {
     isMenuOpen,
     isRevealed,
     handleLearningAnswer,
+    handleCramAnswer,
     handleReviewAnswer,
   ]);
 
   const headingLabel = useMemo(() => {
     if (view === 'learning_select') return 'Learning Select';
+    if (view === 'cram_select') return 'Cram Select';
     if (view === 'instructions') return 'Instructions';
     if (view === 'credits') return 'Credits';
     if (view === 'learning') {
@@ -648,6 +733,12 @@ export default function App() {
       const total = session.learningInitialCount;
       const currentPos = session.learningQueue.length > 0 ? done + 1 : total;
       return `Learn ${currentPos} / ${total}`;
+    }
+    if (view === 'cram') {
+      const done = Math.max(0, session.cramInitialCount - session.cramQueue.length);
+      const total = session.cramInitialCount;
+      const currentPos = session.cramQueue.length > 0 ? done + 1 : total;
+      return `Cram ${currentPos} / ${total}`;
     }
     const reviewIdx = currentReviewCard
       ? dueReviewCards.findIndex((c) => c.id === currentReviewCard.id) + 1
@@ -657,6 +748,8 @@ export default function App() {
     view,
     session.learningInitialCount,
     session.learningQueue.length,
+    session.cramInitialCount,
+    session.cramQueue.length,
     currentReviewCard,
     dueReviewCards,
   ]);
@@ -731,6 +824,42 @@ export default function App() {
               {dueReviewCards.length} ready
             </span>
           </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() =>
+              switchView(session.cramQueue.length > 0 ? 'cram' : 'cram_select')
+            }
+            className={`w-full flex items-center justify-between px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
+              view === 'cram' || view === 'cram_select'
+                ? 'bg-slate-100 text-slate-900'
+                : 'text-slate-700 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            <span>Cram Mode</span>
+            <span className="text-xs font-mono text-slate-400 tabular-nums">
+              {session.cramQueue.length > 0
+                ? `${session.cramQueue.length} left`
+                : 'Pick cards'}
+            </span>
+          </button>
+
+          {session.cramQueue.length > 0 && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => switchView('cram_select')}
+              className={`w-full flex items-center justify-between px-3 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
+                view === 'cram_select'
+                  ? 'bg-slate-100 text-slate-900'
+                  : 'text-slate-500 hover:bg-slate-50 hover:text-slate-900'
+              }`}
+            >
+              <span>Select New Cram Cards</span>
+              <span className="font-mono text-slate-400">WK 1–60</span>
+            </button>
+          )}
 
           <div className="my-1.5 border-t border-slate-100" />
 
@@ -931,13 +1060,15 @@ export default function App() {
       </div>
     ) : null;
 
-  if (view === 'learning_select') {
+  if (view === 'learning_select' || view === 'cram_select') {
     return (
       <>
         <LearningSelectScreen
           headerLeft={renderHeadingBar()}
+          mode={view === 'cram_select' ? 'cram' : 'learning'}
           srsById={session.srsById}
           onStartLearning={handleStartLearning}
+          onStartCram={handleStartCram}
           onResetCard={handleResetCard}
         />
         {renderImportModal()}
@@ -972,9 +1103,11 @@ export default function App() {
   const stageLabel =
     view === 'learning'
       ? 'Learning Mode'
-      : currentReviewSRS
-        ? SRS_STAGE_LABELS[currentReviewSRS.stage]
-        : '';
+      : view === 'cram'
+        ? 'Cram Mode'
+        : currentReviewSRS
+          ? SRS_STAGE_LABELS[currentReviewSRS.stage]
+          : '';
 
   return (
     <div className="h-screen w-screen overflow-hidden bg-slate-50 text-slate-900 flex flex-col justify-between p-4 sm:p-6 lg:p-8 xl:p-10">
@@ -1079,6 +1212,52 @@ export default function App() {
                 </button>
               </div>
             </div>
+          ) : view === 'cram' ? (
+            session.cramSourceCards.length > 0 ? (
+              <div className="flex flex-col items-center gap-4 max-w-md">
+                <h2 className="text-2xl font-semibold text-slate-900">
+                  Cram Session Complete
+                </h2>
+                <p className="text-sm text-slate-500 leading-relaxed">
+                  {session.cramInitialCount} kanji{' '}
+                  {session.cramInitialCount === 1 ? 'reading' : 'readings'} reviewed without
+                  changing any SRS levels or review timers.
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-3 mt-1">
+                  <button
+                    type="button"
+                    onClick={() => handleStartCram(session.cramSourceCards)}
+                    className="px-5 py-2.5 text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                  >
+                    Cram Again
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchView('cram_select')}
+                    className="px-5 py-2.5 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                  >
+                    Select New Cards
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-col items-center gap-4 max-w-md">
+                <h2 className="text-2xl font-semibold text-slate-900">
+                  No Cram Cards Selected
+                </h2>
+                <p className="text-sm text-slate-500 leading-relaxed">
+                  Pick any kanji readings or irregular words across levels to review them freely
+                  without affecting your SRS progress.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => switchView('cram_select')}
+                  className="px-6 py-3 text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                >
+                  Select Cards to Cram
+                </button>
+              </div>
+            )
           ) : totalLearnedCount === 0 ? (
             <div className="flex flex-col items-center gap-4 max-w-md">
               <h2 className="text-2xl font-semibold text-slate-900">
@@ -1222,7 +1401,9 @@ export default function App() {
             onClick={() =>
               view === 'learning'
                 ? handleLearningAnswer('incorrect')
-                : handleReviewAnswer('incorrect')
+                : view === 'cram'
+                  ? handleCramAnswer('incorrect')
+                  : handleReviewAnswer('incorrect')
             }
             className="flex-1 sm:flex-initial sm:min-w-[220px] h-14 lg:h-16 px-8 rounded-xl border border-red-200 bg-red-50/80 hover:bg-red-100 active:scale-[0.99] text-red-700 text-base font-semibold transition-all flex items-center justify-center whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700"
           >
@@ -1234,7 +1415,9 @@ export default function App() {
             onClick={() =>
               view === 'learning'
                 ? handleLearningAnswer('correct')
-                : handleReviewAnswer('correct')
+                : view === 'cram'
+                  ? handleCramAnswer('correct')
+                  : handleReviewAnswer('correct')
             }
             className="flex-1 sm:flex-initial sm:min-w-[220px] h-14 lg:h-16 px-8 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white text-base font-semibold transition-all flex items-center justify-center whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
           >

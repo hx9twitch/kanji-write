@@ -124,7 +124,7 @@ export function InstructionsScreen({ headerLeft, onNavigate }: InstructionsScree
             {/* Pages Explained */}
             <section className="space-y-4">
               <h2 className="text-lg font-semibold text-slate-900">Pages</h2>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="p-5 rounded-xl border border-slate-200 bg-slate-50/40">
                   <h3 className="text-sm font-semibold text-slate-900">Learning Select</h3>
                   <p className="mt-2 text-sm text-slate-600 leading-relaxed">
@@ -152,6 +152,14 @@ export function InstructionsScreen({ headerLeft, onNavigate }: InstructionsScree
                     Tests learned cards strictly once their scheduled review time arrives. Click the
                     vertical sentence (or press Space) to reveal the animated kanji stroke order,
                     reading, and English translation, then mark yourself Correct or Incorrect.
+                  </p>
+                </div>
+
+                <div className="p-5 rounded-xl border border-slate-200 bg-slate-50/40">
+                  <h3 className="text-sm font-semibold text-slate-900">Cram Mode</h3>
+                  <p className="mt-2 text-sm text-slate-600 leading-relaxed">
+                    Pick any cards across Levels 1–60—learned or unlearned—and drill them just like
+                    your review queue without affecting any SRS levels or scheduled review times.
                   </p>
                 </div>
               </div>
