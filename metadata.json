@@ -1,0 +1,6 @@
+{
+  "name": "Kotonoha Flashcards",
+  "description": "1080p Japanese sentence flashcard application with vertical typography and spaced repetition.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

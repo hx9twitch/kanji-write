@@ -1,0 +1,95 @@
+export interface SentenceUnit {
+  /** Surface character(s), e.g. "入", "り", "口", or irregular "今日" */
+  text: string;
+  /** Hiragana reading for this unit in this word, e.g. "い", "り", "ぐち", "きょう" */
+  reading: string;
+  /** Canonical flashcard ID if this unit represents a kanji/irregular flashcard, e.g. "口・くち" */
+  cardId?: string;
+  /** True if this unit contains kanji */
+  isKanji: boolean;
+}
+
+export interface SentenceSegment {
+  text: string;
+  reading?: string;
+  isTarget?: boolean;
+  units?: SentenceUnit[];
+}
+
+export interface TranslationSegment {
+  text: string;
+  isTarget?: boolean;
+}
+
+export interface CardSentence {
+  targetWord: string;
+  targetReading: string;
+  gloss: string;
+  sentence: string;
+  segments: SentenceSegment[];
+  translation: TranslationSegment[];
+}
+
+export type SRSStage =
+  | 'learn'
+  | 'beginner_1'
+  | 'beginner_2'
+  | 'beginner_3'
+  | 'beginner_4'
+  | 'intermediate_1'
+  | 'intermediate_2'
+  | 'expert'
+  | 'mastered';
+
+export interface FlashcardData {
+  /** Unique card key, e.g. "入・い" or irregular "今日・きょう" */
+  id: string;
+  /** Kanji character (e.g. "入") or irregular word (e.g. "今日", "大人") */
+  displayTerm: string;
+  /** Full reading shown to the right (e.g. "い", "きょう", "おとな") */
+  displayReading: string;
+  isIrregular: boolean;
+  wkLevel: number;
+  /** Pool of at least 2 sentences (1 sentence per word where multiple words exist) */
+  sentences: CardSentence[];
+}
+
+export interface WKKanjiEntry {
+  c: string;
+  wk: number;
+  on: string[];
+  kun: string[];
+  m: string[];
+  st: string;
+}
+
+export interface WKBunproVocabEntry {
+  id: number;
+  w: string;
+  r: string;
+  wk: number;
+  bv: number;
+  pos: string;
+  g: string;
+}
+
+export interface SRSCardState {
+  id: string;
+  stage: SRSStage;
+  completedAt: number | null;
+  nextReviewAt: number;
+  lastReviewedAt: number | null;
+  correctCount: number;
+  incorrectCount: number;
+}
+
+export type ReviewRating = 'correct' | 'incorrect';
+
+export type AppView =
+  | 'review'
+  | 'learning_select'
+  | 'learning'
+  | 'instructions'
+  | 'credits';
+
+export type LearningFilter = 'all' | 'learned' | 'not_learned';
