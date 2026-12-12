@@ -1402,6 +1402,13 @@ export default function App() {
               >
                 Bunpro
               </a>
+              <button
+                type="button"
+                disabled
+                className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 cursor-default transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+              >
+                {activeSentence.attribution === 'Tatoeba' ? 'Tatoeba' : 'AI Generated'}
+              </button>
             </div>
           )}
         </div>

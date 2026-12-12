@@ -28,6 +28,7 @@ export interface CardSentence {
   sentence: string;
   segments: SentenceSegment[];
   translation: TranslationSegment[];
+  attribution?: string;
 }
 
 export type SRSStage =
@@ -49,7 +50,7 @@ export interface FlashcardData {
   /** Full reading shown to the right (e.g. "い", "きょう", "おとな") */
   displayReading: string;
   isIrregular: boolean;
-  wkLevel: number;
+  wkLevel: number | string;
   /** Pool of at least 2 sentences (1 sentence per word where multiple words exist) */
   sentences: CardSentence[];
 }

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Check, RotateCcw } from 'lucide-react';
 import { FlashcardData, LearningFilter, SRSCardState } from '../types/flashcard';
-import { getFlashcardsByLevel, getLevelCardCount } from '../utils/datasetBuilder';
+import { ALL_LEVELS, getFlashcardsByLevel, getLevelCardCount, getLevelLabel } from '../utils/datasetBuilder';
 import { SRS_STAGE_LABELS } from '../utils/srs';
 
 interface LearningSelectScreenProps {
@@ -13,8 +13,6 @@ interface LearningSelectScreenProps {
   onResetCard: (cardId: string) => void;
 }
 
-const ALL_LEVELS = Array.from({ length: 60 }, (_, idx) => idx + 1);
-
 export function LearningSelectScreen({
   headerLeft,
   mode = 'learning',
@@ -23,7 +21,7 @@ export function LearningSelectScreen({
   onStartCram,
   onResetCard,
 }: LearningSelectScreenProps) {
-  const [selectedLevel, setSelectedLevel] = useState<number>(1);
+  const [selectedLevel, setSelectedLevel] = useState<number | string>('n5');
   const [filter, setFilter] = useState<LearningFilter>('all');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [pendingResetCard, setPendingResetCard] = useState<FlashcardData | null>(null);
@@ -46,6 +44,16 @@ export function LearningSelectScreen({
         count: getLevelCardCount(lvl),
       })),
     []
+  );
+
+  const bunproSummaries = useMemo(
+    () => levelSummaries.filter((item) => typeof item.level === 'string'),
+    [levelSummaries]
+  );
+
+  const wkSummaries = useMemo(
+    () => levelSummaries.filter((item) => typeof item.level === 'number'),
+    [levelSummaries]
   );
 
   const levelCards = useMemo(
@@ -160,8 +168,8 @@ export function LearningSelectScreen({
               className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:text-slate-900 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
             >
               {mode === 'cram'
-                ? `Select ${filter === 'learned' ? 'Learned' : filter === 'not_learned' ? 'Unlearned' : 'All'} in Level ${selectedLevel}`
-                : `Select Unlearned in Level ${selectedLevel}`}
+                ? `Select ${filter === 'learned' ? 'Learned' : filter === 'not_learned' ? 'Unlearned' : 'All'} in ${getLevelLabel(selectedLevel)}`
+                : `Select Unlearned in ${getLevelLabel(selectedLevel)}`}
             </button>
 
             {selectedIds.size > 0 && (
@@ -207,45 +215,84 @@ export function LearningSelectScreen({
           </div>
         </div>
 
-        {/* Main Split: WaniKani Levels (Left) + Valid Kanji Reading Flashcards (Right) */}
+        {/* Main Split: Study Levels (Left) + Flashcards (Right) */}
         <div className="flex-1 grid grid-cols-[200px_minmax(0,1fr)] lg:grid-cols-[240px_minmax(0,1fr)] min-h-0">
           <aside
-            aria-label="WaniKani levels"
-            className="border-r border-slate-200 overflow-y-auto p-3 space-y-1 bg-slate-50/40"
+            aria-label="Study levels and categories"
+            className="border-r border-slate-200 overflow-y-auto p-3 space-y-3 bg-slate-50/40"
           >
-            {levelSummaries.map((item) => {
-              const isActive = item.level === selectedLevel;
-              return (
-                <button
-                  key={item.level}
-                  type="button"
-                  onClick={() => setSelectedLevel(item.level)}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
-                    isActive
-                      ? 'bg-slate-900 text-white'
-                      : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
-                  }`}
-                >
-                  <span className="text-xs font-semibold whitespace-nowrap">
-                    Level {item.level}
-                  </span>
-                  <span
-                    className={`text-[11px] font-mono tabular-nums whitespace-nowrap ${
-                      isActive ? 'text-slate-300' : 'text-slate-400'
+            <div className="space-y-1">
+              <div className="px-3 py-1 text-[11px] font-mono font-semibold text-slate-400 uppercase tracking-wider">
+                WaniKani Levels
+              </div>
+              {wkSummaries.map((item) => {
+                const isActive = item.level === selectedLevel;
+                return (
+                  <button
+                    key={item.level}
+                    type="button"
+                    onClick={() => setSelectedLevel(item.level)}
+                    className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
+                      isActive
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
                     }`}
                   >
-                    {item.count}
-                  </span>
-                </button>
-              );
-            })}
+                    <span className="text-xs font-semibold whitespace-nowrap">
+                      {getLevelLabel(item.level)}
+                    </span>
+                    <span
+                      className={`text-[11px] font-mono tabular-nums whitespace-nowrap ${
+                        isActive ? 'text-slate-300' : 'text-slate-400'
+                      }`}
+                    >
+                      {item.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {bunproSummaries.length > 0 && (
+              <div className="space-y-1">
+                <div className="px-3 py-1 text-[11px] font-mono font-semibold text-slate-400 uppercase tracking-wider">
+                  Bunpro Categories
+                </div>
+                {bunproSummaries.map((item) => {
+                  const isActive = item.level === selectedLevel;
+                  return (
+                    <button
+                      key={item.level}
+                      type="button"
+                      onClick={() => setSelectedLevel(item.level)}
+                      className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
+                        isActive
+                          ? 'bg-slate-900 text-white'
+                          : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                      }`}
+                    >
+                      <span className="text-xs font-semibold whitespace-nowrap">
+                        {getLevelLabel(item.level)}
+                      </span>
+                      <span
+                        className={`text-[11px] font-mono tabular-nums whitespace-nowrap ${
+                          isActive ? 'text-slate-300' : 'text-slate-400'
+                        }`}
+                      >
+                        {item.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </aside>
 
           <div className="overflow-y-auto p-6 sm:p-8">
             <div className="flex flex-wrap items-baseline justify-between gap-4 pb-5 mb-6 border-b border-slate-100">
               <div>
                 <h2 className="text-xl font-semibold text-slate-900">
-                  WaniKani Level {selectedLevel}
+                  {getLevelLabel(selectedLevel)}
                 </h2>
                 <p className="text-xs text-slate-500 mt-1">
                   Kanji readings and irregular pairs tested across matching vocabulary sentences
@@ -258,7 +305,7 @@ export function LearningSelectScreen({
 
             {filteredCards.length === 0 ? (
               <p className="text-sm text-slate-500 py-8">
-                No flashcards match the current filter in Level {selectedLevel}.
+                No flashcards match the current filter in {getLevelLabel(selectedLevel)}.
               </p>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3">

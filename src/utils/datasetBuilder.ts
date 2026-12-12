@@ -1,5 +1,6 @@
 import wkKanjiRaw from '../data/wkKanji.json';
 import wkBunproVocabRaw from '../data/wkBunproVocab.json';
+import bunproExtraVocabRaw from '../data/bunproExtraVocab.json';
 import tatoebaPoolRaw from '../data/tatoebaPool.json';
 import { SAMPLE_CARDS } from '../data/sampleCards';
 import {
@@ -16,6 +17,7 @@ import { TEST_REVIEWABLE_STAGES, createSeededReviewState } from './srs';
 
 export const WK_KANJI: Record<string, WKKanjiEntry> = wkKanjiRaw as Record<string, WKKanjiEntry>;
 export const WK_BUNPRO_VOCAB: WKBunproVocabEntry[] = wkBunproVocabRaw as WKBunproVocabEntry[];
+export const BUNPRO_EXTRA_VOCAB: WKBunproVocabEntry[] = bunproExtraVocabRaw as WKBunproVocabEntry[];
 
 // Each entry in tatoebaPoolRaw is [surfaceForm, transcriptionMarkup, englishTranslation]
 type RawTatoebaTuple = [string, string, string];
@@ -625,6 +627,7 @@ function buildTatoebaSentencesForVocab(vocab: WKBunproVocabEntry): CardSentence[
       sentence: plain,
       segments,
       translation: highlightTargetInEnglish(eng, vocab.g),
+      attribution: 'Tatoeba',
     };
   });
 }
@@ -634,16 +637,22 @@ interface CardBuilderAccumulator {
   displayTerm: string;
   displayReading: string;
   isIrregular: boolean;
-  wkLevel: number;
+  wkLevel: number | string;
   vocabs: WKBunproVocabEntry[];
 }
 
-function buildCatalog(): Map<number, FlashcardData[]> {
-  const accById = new Map<string, CardBuilderAccumulator>();
+function buildCatalog(): Map<number | string, FlashcardData[]> {
+  const byLevel = new Map<number | string, FlashcardData[]>();
+  for (let lvl = 1; lvl <= 60; lvl++) {
+    byLevel.set(lvl, []);
+  }
+  ['n5', 'n4', 'n3', 'n2', 'n1'].forEach((n) => byLevel.set(n, []));
+
+  const wkCardIds = new Set<string>();
+  const wkAccById = new Map<string, CardBuilderAccumulator>();
 
   for (const vocab of WK_BUNPRO_VOCAB) {
     const decomposed = decomposeWord(vocab.w, vocab.r);
-
     if (decomposed) {
       const seenKanjiInWord = new Set<string>();
       for (const part of decomposed) {
@@ -653,8 +662,9 @@ function buildCatalog(): Map<number, FlashcardData[]> {
         const id = `${part.kanji}・${part.reading}`;
         if (seenKanjiInWord.has(id)) continue;
         seenKanjiInWord.add(id);
+        wkCardIds.add(id);
 
-        let acc = accById.get(id);
+        let acc = wkAccById.get(id);
         if (!acc) {
           acc = {
             id,
@@ -664,9 +674,9 @@ function buildCatalog(): Map<number, FlashcardData[]> {
             wkLevel: vocab.wk,
             vocabs: [vocab],
           };
-          accById.set(id, acc);
+          wkAccById.set(id, acc);
         } else {
-          if (vocab.wk < acc.wkLevel) {
+          if (typeof acc.wkLevel === 'number' && vocab.wk < acc.wkLevel) {
             acc.wkLevel = vocab.wk;
           }
           if (!acc.vocabs.some((v) => v.w === vocab.w)) {
@@ -677,8 +687,9 @@ function buildCatalog(): Map<number, FlashcardData[]> {
     } else {
       const readingHira = katakanaToHiragana(vocab.r);
       const id = `${vocab.w}・${readingHira}`;
-      if (!accById.has(id)) {
-        accById.set(id, {
+      wkCardIds.add(id);
+      if (!wkAccById.has(id)) {
+        wkAccById.set(id, {
           id,
           displayTerm: vocab.w,
           displayReading: readingHira,
@@ -686,16 +697,19 @@ function buildCatalog(): Map<number, FlashcardData[]> {
           wkLevel: vocab.wk,
           vocabs: [vocab],
         });
+      } else {
+        const acc = wkAccById.get(id);
+        if (acc && typeof acc.wkLevel === 'number' && vocab.wk < acc.wkLevel) {
+          acc.wkLevel = vocab.wk;
+        }
+        if (acc && !acc.vocabs.some((v) => v.w === vocab.w)) {
+          acc.vocabs.push(vocab);
+        }
       }
     }
   }
 
-  const byLevel = new Map<number, FlashcardData[]>();
-  for (let lvl = 1; lvl <= 60; lvl++) {
-    byLevel.set(lvl, []);
-  }
-
-  for (const acc of accById.values()) {
+  const buildSentencesForAcc = (acc: CardBuilderAccumulator): CardSentence[] => {
     const sentences: CardSentence[] = [];
     const seenSentenceText = new Set<string>();
 
@@ -710,11 +724,11 @@ function buildCatalog(): Map<number, FlashcardData[]> {
       sentences.push({
         ...s,
         segments: normalizedSegments,
+        attribution: s.attribution ?? 'AI Generated',
       });
       return true;
     };
 
-    // 1. Add 1 sentence per distinct matching word (up to 6 distinct words)
     if (acc.vocabs.length >= 2) {
       for (const v of acc.vocabs) {
         if (sentences.length >= 6) break;
@@ -739,7 +753,6 @@ function buildCatalog(): Map<number, FlashcardData[]> {
       }
     }
 
-    // 2. If only 1 word exists (or fewer than 2 sentences added so far), ensure at least 2 sentences
     if (sentences.length < 2) {
       for (const v of acc.vocabs) {
         for (const t of buildTatoebaSentencesForVocab(v)) {
@@ -771,6 +784,11 @@ function buildCatalog(): Map<number, FlashcardData[]> {
       }
     }
 
+    return sentences;
+  };
+
+  for (const acc of wkAccById.values()) {
+    const sentences = buildSentencesForAcc(acc);
     const card: FlashcardData = {
       id: acc.id,
       displayTerm: acc.displayTerm,
@@ -779,8 +797,88 @@ function buildCatalog(): Map<number, FlashcardData[]> {
       wkLevel: acc.wkLevel,
       sentences,
     };
-
     const list = byLevel.get(card.wkLevel);
+    if (list) list.push(card);
+  }
+
+  // Bunpro N5-N1 categories for vocabulary not covered in WaniKani levels 1-60
+  const allVocabs = [...WK_BUNPRO_VOCAB, ...BUNPRO_EXTRA_VOCAB];
+  const bpAccById = new Map<string, { displayTerm: string; displayReading: string; isIrregular: boolean; maxBv: number; vocabs: WKBunproVocabEntry[] }>();
+
+  for (const vocab of allVocabs) {
+    if (!vocab.bv) continue;
+    const decomposed = decomposeWord(vocab.w, vocab.r);
+    if (decomposed) {
+      const seenKanjiInWord = new Set<string>();
+      for (const part of decomposed) {
+        const id = `${part.kanji}・${part.reading}`;
+        if (wkCardIds.has(id)) continue;
+        if (seenKanjiInWord.has(id)) continue;
+        seenKanjiInWord.add(id);
+
+        let item = bpAccById.get(id);
+        if (!item) {
+          item = {
+            displayTerm: part.kanji,
+            displayReading: part.reading,
+            isIrregular: false,
+            maxBv: vocab.bv,
+            vocabs: [vocab],
+          };
+          bpAccById.set(id, item);
+        } else {
+          if (vocab.bv > item.maxBv) item.maxBv = vocab.bv;
+          if (!item.vocabs.some((v) => v.w === vocab.w)) item.vocabs.push(vocab);
+        }
+      }
+    } else {
+      const readingHira = katakanaToHiragana(vocab.r);
+      const id = `${vocab.w}・${readingHira}`;
+      if (wkCardIds.has(id)) continue;
+      let item = bpAccById.get(id);
+      if (!item) {
+        bpAccById.set(id, {
+          displayTerm: vocab.w,
+          displayReading: readingHira,
+          isIrregular: true,
+          maxBv: vocab.bv,
+          vocabs: [vocab],
+        });
+      } else {
+        if (vocab.bv > item.maxBv) item.maxBv = vocab.bv;
+        if (!item.vocabs.some((v) => v.w === vocab.w)) item.vocabs.push(vocab);
+      }
+    }
+  }
+
+  const BV_TO_KEY: Record<number, string> = {
+    5: 'n5',
+    4: 'n4',
+    3: 'n3',
+    2: 'n2',
+    1: 'n1',
+  };
+
+  for (const [id, item] of bpAccById.entries()) {
+    const levelKey = BV_TO_KEY[item.maxBv] ?? 'n1';
+    const acc: CardBuilderAccumulator = {
+      id,
+      displayTerm: item.displayTerm,
+      displayReading: item.displayReading,
+      isIrregular: item.isIrregular,
+      wkLevel: levelKey,
+      vocabs: item.vocabs,
+    };
+    const sentences = buildSentencesForAcc(acc);
+    const card: FlashcardData = {
+      id: acc.id,
+      displayTerm: acc.displayTerm,
+      displayReading: acc.displayReading,
+      isIrregular: acc.isIrregular,
+      wkLevel: levelKey,
+      sentences,
+    };
+    const list = byLevel.get(levelKey);
     if (list) list.push(card);
   }
 
@@ -806,15 +904,31 @@ for (const list of CATALOG_BY_LEVEL.values()) {
   }
 }
 
+export const ALL_LEVELS: (number | string)[] = [
+  'n5',
+  'n4',
+  'n3',
+  'n2',
+  'n1',
+  ...Array.from({ length: 60 }, (_, i) => i + 1),
+];
+
+export function getLevelLabel(level: number | string): string {
+  if (typeof level === 'string' && level.startsWith('n')) {
+    return `Bunpro N${level.slice(1).toUpperCase()}`;
+  }
+  return `WK ${level}`;
+}
+
 export function getFlashcardById(id: string): FlashcardData | undefined {
   return CATALOG_BY_ID.get(id);
 }
 
-export function getFlashcardsByLevel(level: number): FlashcardData[] {
+export function getFlashcardsByLevel(level: number | string): FlashcardData[] {
   return CATALOG_BY_LEVEL.get(level) ?? [];
 }
 
-export function getLevelCardCount(level: number): number {
+export function getLevelCardCount(level: number | string): number {
   return (CATALOG_BY_LEVEL.get(level) ?? []).length;
 }
 
@@ -831,6 +945,7 @@ export function pickRandomSentence(
       sentence: card.displayTerm,
       segments: [{ text: card.displayTerm, reading: card.displayReading, isTarget: true }],
       translation: [{ text: card.displayReading }],
+      attribution: 'AI Generated',
     };
   }
   if (pool.length === 1) return pool[0];
