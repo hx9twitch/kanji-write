@@ -2,6 +2,8 @@ import wkKanjiRaw from '../data/wkKanji.json';
 import wkBunproVocabRaw from '../data/wkBunproVocab.json';
 import bunproExtraVocabRaw from '../data/bunproExtraVocab.json';
 import tatoebaPoolRaw from '../data/tatoebaPool.json';
+import nadeshikoPoolRaw from '../data/nadeshikoPool.json';
+import immersionKitPoolRaw from '../data/immersionKitPool.json';
 import { SAMPLE_CARDS } from '../data/sampleCards';
 import {
   CardSentence,
@@ -23,6 +25,10 @@ export const BUNPRO_EXTRA_VOCAB: WKBunproVocabEntry[] = bunproExtraVocabRaw as W
 type RawTatoebaTuple = [string, string, string];
 const TATOEBA_POOL: Record<string, RawTatoebaTuple[]> =
   tatoebaPoolRaw as unknown as Record<string, RawTatoebaTuple[]>;
+const NADESHIKO_POOL: Record<string, RawTatoebaTuple[]> =
+  nadeshikoPoolRaw as unknown as Record<string, RawTatoebaTuple[]>;
+const IMMERSIONKIT_POOL: Record<string, RawTatoebaTuple[]> =
+  immersionKitPoolRaw as unknown as Record<string, RawTatoebaTuple[]>;
 
 // Index curated natural Level 1 sentences by "kanji・reading" and by "targetWord"
 const CURATED_BY_ID = new Map<string, (typeof SAMPLE_CARDS)[number][]>();
@@ -632,6 +638,44 @@ function buildTatoebaSentencesForVocab(vocab: WKBunproVocabEntry): CardSentence[
   });
 }
 
+function buildNadeshikoSentencesForVocab(vocab: WKBunproVocabEntry): CardSentence[] {
+  const entries = NADESHIKO_POOL[`${vocab.w}・${vocab.r}`];
+  if (!entries || entries.length === 0) return [];
+
+  const gloss = cleanGlossForSentence(vocab.g);
+  return entries.map(([surface, trans, eng]) => {
+    const { plain, segments } = parseTatoebaTranscription(trans, surface, vocab.r);
+    return {
+      targetWord: surface,
+      targetReading: vocab.r,
+      gloss,
+      sentence: plain,
+      segments,
+      translation: highlightTargetInEnglish(eng, vocab.g),
+      attribution: 'Nadeshiko',
+    };
+  });
+}
+
+function buildImmersionKitSentencesForVocab(vocab: WKBunproVocabEntry): CardSentence[] {
+  const entries = IMMERSIONKIT_POOL[`${vocab.w}・${vocab.r}`];
+  if (!entries || entries.length === 0) return [];
+
+  const gloss = cleanGlossForSentence(vocab.g);
+  return entries.map(([surface, trans, eng]) => {
+    const { plain, segments } = parseTatoebaTranscription(trans, surface, vocab.r);
+    return {
+      targetWord: surface,
+      targetReading: vocab.r,
+      gloss,
+      sentence: plain,
+      segments,
+      translation: highlightTargetInEnglish(eng, vocab.g),
+      attribution: 'ImmersionKit',
+    };
+  });
+}
+
 interface CardBuilderAccumulator {
   id: string;
   displayTerm: string;
@@ -729,6 +773,7 @@ function buildCatalog(): Map<number | string, FlashcardData[]> {
       return true;
     };
 
+    // 1. Collect non-AI sentences first (1 per vocab for variety, up to 6)
     if (acc.vocabs.length >= 2) {
       for (const v of acc.vocabs) {
         if (sentences.length >= 6) break;
@@ -736,6 +781,55 @@ function buildCatalog(): Map<number | string, FlashcardData[]> {
         if (tatoeba.length > 0) {
           addSentence(tatoeba[0]);
         } else {
+          const nadeshiko = buildNadeshikoSentencesForVocab(v);
+          if (nadeshiko.length > 0) {
+            addSentence(nadeshiko[0]);
+          } else {
+            const ik = buildImmersionKitSentencesForVocab(v);
+            if (ik.length > 0) {
+              addSentence(ik[0]);
+            }
+          }
+        }
+      }
+    }
+
+    // 2. If fewer than 2 non-AI sentences, add additional non-AI sentences across vocabs
+    if (sentences.length < 2) {
+      for (const v of acc.vocabs) {
+        for (const t of buildTatoebaSentencesForVocab(v)) {
+          addSentence(t);
+          if (sentences.length >= 4) break;
+        }
+        if (sentences.length >= 2) break;
+      }
+    }
+
+    if (sentences.length < 2) {
+      for (const v of acc.vocabs) {
+        for (const n of buildNadeshikoSentencesForVocab(v)) {
+          addSentence(n);
+          if (sentences.length >= 4) break;
+        }
+        if (sentences.length >= 2) break;
+      }
+    }
+
+    if (sentences.length < 2) {
+      for (const v of acc.vocabs) {
+        for (const ik of buildImmersionKitSentencesForVocab(v)) {
+          addSentence(ik);
+          if (sentences.length >= 4) break;
+        }
+        if (sentences.length >= 2) break;
+      }
+    }
+
+    // 3. Only if ZERO non-AI sentences exist for this item, fall back to curated / AI generated
+    if (sentences.length === 0) {
+      if (acc.vocabs.length >= 2) {
+        for (const v of acc.vocabs) {
+          if (sentences.length >= 6) break;
           const curated = CURATED_BY_WORD.get(v.w);
           if (curated) {
             addSentence({
@@ -751,36 +845,26 @@ function buildCatalog(): Map<number | string, FlashcardData[]> {
           }
         }
       }
-    }
 
-    if (sentences.length < 2) {
-      for (const v of acc.vocabs) {
-        for (const t of buildTatoebaSentencesForVocab(v)) {
-          addSentence(t);
-          if (sentences.length >= 4) break;
+      if (sentences.length < 2) {
+        const curatedList = CURATED_BY_ID.get(acc.id) ?? [];
+        for (const c of curatedList) {
+          addSentence({
+            targetWord: c.targetWord,
+            targetReading: c.targetReading,
+            gloss: cleanGlossForSentence(acc.vocabs[0]?.g ?? ''),
+            sentence: c.sentence,
+            segments: c.segments,
+            translation: c.translation,
+          });
         }
-        if (sentences.length >= 2) break;
       }
-    }
 
-    if (sentences.length < 2) {
-      const curatedList = CURATED_BY_ID.get(acc.id) ?? [];
-      for (const c of curatedList) {
-        addSentence({
-          targetWord: c.targetWord,
-          targetReading: c.targetReading,
-          gloss: cleanGlossForSentence(acc.vocabs[0]?.g ?? ''),
-          sentence: c.sentence,
-          segments: c.segments,
-          translation: c.translation,
-        });
-      }
-    }
-
-    if (sentences.length < 2 && acc.vocabs[0]) {
-      for (const fb of buildFallbackSentences(acc.vocabs[0])) {
-        addSentence(fb);
-        if (sentences.length >= 2) break;
+      if (sentences.length < 2 && acc.vocabs[0]) {
+        for (const fb of buildFallbackSentences(acc.vocabs[0])) {
+          addSentence(fb);
+          if (sentences.length >= 2) break;
+        }
       }
     }
 

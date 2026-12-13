@@ -56,11 +56,28 @@ const CREDITS: CreditEntry[] = [
     category: 'Sample Sentences & Translations',
     name: 'Tatoeba',
     description:
-      'Provides the Japanese example sentences, word-level furigana transcriptions, and paired English translations drawn randomly during study and review.',
+      'Provides Japanese example sentences, word-level furigana transcriptions, and paired English translations drawn randomly during study and review.',
     links: [
       { label: 'tatoeba.org', url: 'https://tatoeba.org/en/' },
       { label: 'Tatoeba Downloads', url: 'https://tatoeba.org/en/downloads' },
     ],
+  },
+  {
+    category: 'Media Example Sentences & Translations',
+    name: 'Nadeshiko',
+    description:
+      'Provides contextual Japanese sentences, morphological token readings, and English translations from indexed Japanese media for vocabulary items not covered by Tatoeba.',
+    links: [
+      { label: 'nadeshiko.co', url: 'https://nadeshiko.co/' },
+      { label: 'Nadeshiko API Docs', url: 'https://nadeshiko.co/docs/api/index.html' },
+    ],
+  },
+  {
+    category: 'Additional Media Example Sentences',
+    name: 'ImmersionKit',
+    description:
+      'Supplies additional Japanese media example sentences, furigana annotations, and English translations to fill remaining vocabulary gaps.',
+    links: [{ label: 'immersionkit.com', url: 'https://www.immersionkit.com/' }],
   },
 ];
 
