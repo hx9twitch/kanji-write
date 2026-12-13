@@ -773,57 +773,33 @@ function buildCatalog(): Map<number | string, FlashcardData[]> {
       return true;
     };
 
-    // 1. Collect non-AI sentences first (1 per vocab for variety, up to 6)
-    if (acc.vocabs.length >= 2) {
-      for (const v of acc.vocabs) {
-        if (sentences.length >= 6) break;
-        const tatoeba = buildTatoebaSentencesForVocab(v);
-        if (tatoeba.length > 0) {
-          addSentence(tatoeba[0]);
-        } else {
-          const nadeshiko = buildNadeshikoSentencesForVocab(v);
-          if (nadeshiko.length > 0) {
-            addSentence(nadeshiko[0]);
-          } else {
-            const ik = buildImmersionKitSentencesForVocab(v);
-            if (ik.length > 0) {
-              addSentence(ik[0]);
+    const collectUpToForSource = (
+      getter: (v: WKBunproVocabEntry) => CardSentence[],
+      cap: number
+    ) => {
+      const queues = acc.vocabs.map((v) => getter(v));
+      let added = 0;
+      let round = 0;
+      while (added < cap) {
+        let progressed = false;
+        for (const list of queues) {
+          if (round < list.length) {
+            if (addSentence(list[round])) {
+              added++;
+              if (added >= cap) break;
             }
+            progressed = true;
           }
         }
+        if (!progressed) break;
+        round++;
       }
-    }
+    };
 
-    // 2. If fewer than 2 non-AI sentences, add additional non-AI sentences across vocabs
-    if (sentences.length < 2) {
-      for (const v of acc.vocabs) {
-        for (const t of buildTatoebaSentencesForVocab(v)) {
-          addSentence(t);
-          if (sentences.length >= 4) break;
-        }
-        if (sentences.length >= 2) break;
-      }
-    }
-
-    if (sentences.length < 2) {
-      for (const v of acc.vocabs) {
-        for (const n of buildNadeshikoSentencesForVocab(v)) {
-          addSentence(n);
-          if (sentences.length >= 4) break;
-        }
-        if (sentences.length >= 2) break;
-      }
-    }
-
-    if (sentences.length < 2) {
-      for (const v of acc.vocabs) {
-        for (const ik of buildImmersionKitSentencesForVocab(v)) {
-          addSentence(ik);
-          if (sentences.length >= 4) break;
-        }
-        if (sentences.length >= 2) break;
-      }
-    }
+    // 1. Collect up to 5 non-AI sentences per source (round-robin across vocabs for variety)
+    collectUpToForSource(buildTatoebaSentencesForVocab, 5);
+    collectUpToForSource(buildNadeshikoSentencesForVocab, 5);
+    collectUpToForSource(buildImmersionKitSentencesForVocab, 5);
 
     // 3. Only if ZERO non-AI sentences exist for this item, fall back to curated / AI generated
     if (sentences.length === 0) {

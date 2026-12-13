@@ -31,6 +31,7 @@ import { AnimatedKanjiWord } from './components/AnimatedKanjiWord';
 import { LearningSelectScreen } from './components/LearningSelectScreen';
 import { InstructionsScreen } from './components/InstructionsScreen';
 import { CreditsScreen } from './components/CreditsScreen';
+import { SentenceGapsScreen } from './components/SentenceGapsScreen';
 import {
   SavePreferences,
   parseAndHydrateSaveData,
@@ -691,6 +692,7 @@ export default function App() {
         view === 'cram_select' ||
         view === 'instructions' ||
         view === 'credits' ||
+        view === 'gaps' ||
         !activeFlashcard
       ) {
         return;
@@ -737,6 +739,7 @@ export default function App() {
     if (view === 'cram_select') return 'Cram Select';
     if (view === 'instructions') return 'Instructions';
     if (view === 'credits') return 'Credits';
+    if (view === 'gaps') return 'Sentence Gaps';
     if (view === 'learning') {
       const done = Math.max(0, session.learningInitialCount - session.learningQueue.length);
       const total = session.learningInitialCount;
@@ -954,6 +957,19 @@ export default function App() {
             Credits
           </button>
 
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => switchView('gaps')}
+            className={`w-full text-left px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
+              view === 'gaps'
+                ? 'bg-slate-100 text-slate-900'
+                : 'text-slate-700 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            Sentence Gaps
+          </button>
+
           <div className="my-1.5 border-t border-slate-100" />
 
           <button
@@ -1146,6 +1162,19 @@ export default function App() {
     return (
       <>
         <CreditsScreen
+          headerLeft={renderHeadingBar()}
+          onNavigate={switchView}
+        />
+        {renderImportModal()}
+        {renderResetAllModal()}
+      </>
+    );
+  }
+
+  if (view === 'gaps') {
+    return (
+      <>
+        <SentenceGapsScreen
           headerLeft={renderHeadingBar()}
           onNavigate={switchView}
         />

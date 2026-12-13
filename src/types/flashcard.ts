@@ -93,6 +93,7 @@ export type AppView =
   | 'cram_select'
   | 'cram'
   | 'instructions'
-  | 'credits';
+  | 'credits'
+  | 'gaps';
 
 export type LearningFilter = 'all' | 'learned' | 'not_learned';
