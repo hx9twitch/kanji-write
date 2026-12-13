@@ -1,4 +1,5 @@
 node_modules/
+samplecode/
 build/
 dist/
 coverage/
