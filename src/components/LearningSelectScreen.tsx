@@ -50,6 +50,10 @@ export function LearningSelectScreen({
     () => levelSummaries.filter((item) => typeof item.level === 'string'),
     [levelSummaries]
   );
+  const otherSummary = useMemo(
+    () => levelSummaries.find((item) => item.level === 'other'),
+    [levelSummaries]
+  );
 
   const wkSummaries = useMemo(
     () => levelSummaries.filter((item) => typeof item.level === 'number'),

@@ -690,7 +690,7 @@ function buildCatalog(): Map<number | string, FlashcardData[]> {
   for (let lvl = 1; lvl <= 60; lvl++) {
     byLevel.set(lvl, []);
   }
-  ['n5', 'n4', 'n3', 'n2', 'n1'].forEach((n) => byLevel.set(n, []));
+  ['n5', 'n4', 'n3', 'n2', 'n1', 'other'].forEach((n) => byLevel.set(n, []));
 
   const wkCardIds = new Set<string>();
   const wkAccById = new Map<string, CardBuilderAccumulator>();
