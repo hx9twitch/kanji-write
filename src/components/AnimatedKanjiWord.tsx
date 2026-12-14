@@ -258,10 +258,10 @@ export function AnimatedKanjiWord({
           ? `${displayItems.map((d) => d.text).join('')}・${displayItems.map((d) => d.reading).join('')}`
           : `${displayTerm}・${displayReading}`
       }
-      className="flex flex-wrap items-center justify-center gap-3 sm:gap-4"
+      className="flex flex-col items-center justify-center gap-3 sm:gap-4"
     >
       {/* Animated Kanji (or multi-kanji word in word order) */}
-      <div className="flex items-center justify-center gap-2.5 sm:gap-3">
+      <div className="flex flex-wrap items-center justify-center gap-2.5 sm:gap-3">
         {displayItems.map((item) => {
           if (!item.isKanji) {
             return (
@@ -324,12 +324,11 @@ export function AnimatedKanjiWord({
         })}
       </div>
 
-      {/* Full reading directly to the right: e.g. 山・やま or 人口・じんこう */}
+      {/* Full reading directly below the kanji cards */}
       <span
         style={{ fontFamily: 'var(--font-serif-jp)' }}
-        className="text-3xl sm:text-4xl lg:text-[42px] font-semibold text-slate-800 leading-none whitespace-nowrap"
+        className="text-3xl sm:text-4xl lg:text-[42px] font-semibold text-slate-800 leading-tight text-center"
       >
-        ・
         {isMultiKanjiVocab
           ? displayItems.map((item) =>
               item.isTested ? (

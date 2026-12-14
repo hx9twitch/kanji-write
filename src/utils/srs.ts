@@ -16,6 +16,36 @@ export const SRS_STAGE_LABELS: Record<SRSStage, string> = {
   mastered: 'Mastered',
 };
 
+export const SRS_STAGE_ORDER: Record<SRSStage, number> = {
+  learn: 0,
+  beginner_1: 1,
+  beginner_2: 2,
+  beginner_3: 3,
+  beginner_4: 4,
+  intermediate_1: 5,
+  intermediate_2: 6,
+  expert: 7,
+  mastered: 8,
+};
+
+export function shuffleArray<T>(items: readonly T[]): T[] {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+export function createShuffledRankMap(ids: readonly string[]): Record<string, number> {
+  const shuffled = shuffleArray(ids);
+  const ranks: Record<string, number> = {};
+  shuffled.forEach((id, idx) => {
+    ranks[id] = idx;
+  });
+  return ranks;
+}
+
 export const TEST_REVIEWABLE_STAGES: SRSStage[] = [
   'beginner_1',
   'beginner_2',
@@ -187,11 +217,21 @@ export function isCardDueForReview(srs: SRSCardState, now = Date.now()): boolean
 
 export function getDueReviewStates(
   srsById: Record<string, SRSCardState>,
-  now = Date.now()
+  now = Date.now(),
+  rankById?: Record<string, number>
 ): SRSCardState[] {
   return Object.values(srsById)
     .filter((s) => isCardDueForReview(s, now))
-    .sort((a, b) => a.nextReviewAt - b.nextReviewAt);
+    .sort((a, b) => {
+      const stageDiff = SRS_STAGE_ORDER[a.stage] - SRS_STAGE_ORDER[b.stage];
+      if (stageDiff !== 0) return stageDiff;
+      if (rankById) {
+        const rankA = rankById[a.id] ?? Number.MAX_SAFE_INTEGER;
+        const rankB = rankById[b.id] ?? Number.MAX_SAFE_INTEGER;
+        if (rankA !== rankB) return rankA - rankB;
+      }
+      return a.nextReviewAt - b.nextReviewAt;
+    });
 }
 
 export function getNextUpcomingReviewAt(
@@ -227,15 +267,17 @@ export function formatTimeUntil(targetTimestamp: number, now = Date.now()): stri
 }
 
 /**
- * Strictly selects the next card that is currently due for review (`nextReviewAt <= now`).
+ * Strictly selects the next card that is currently due for review (`nextReviewAt <= now`),
+ * sorted by SRS stage and randomized rank within each stage.
  * Returns `null` when no cards are ready for review yet.
  */
 export function selectNextReviewCardId(
   srsById: Record<string, SRSCardState>,
   justReviewedId?: string,
-  now = Date.now()
+  now = Date.now(),
+  rankById?: Record<string, number>
 ): string | null {
-  const due = getDueReviewStates(srsById, now);
+  const due = getDueReviewStates(srsById, now, rankById);
 
   if (due.length === 0) {
     return null;

@@ -68,7 +68,7 @@ export interface WKBunproVocabEntry {
   id: number;
   w: string;
   r: string;
-  wk: number;
+  wk: number | string;
   bv: number;
   pos: string;
   g: string;
@@ -92,8 +92,31 @@ export type AppView =
   | 'learning'
   | 'cram_select'
   | 'cram'
+  | 'summaries'
   | 'instructions'
   | 'credits'
   | 'gaps';
 
 export type LearningFilter = 'all' | 'learned' | 'not_learned';
+
+export type SessionSummaryMode = 'review' | 'cram';
+
+export interface ActiveSessionStats {
+  startedAt: number | null;
+  totalAttempts: number;
+  correctAttempts: number;
+  incorrectCardIds: string[];
+}
+
+export interface SessionSummary {
+  id: string;
+  mode: SessionSummaryMode;
+  startedAt: number;
+  completedAt: number;
+  endedEarly?: boolean;
+  totalAttempts: number;
+  correctAttempts: number;
+  percentCorrect: number;
+  incorrectCardIds: string[];
+}
+

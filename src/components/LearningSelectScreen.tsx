@@ -1,7 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Check, RotateCcw } from 'lucide-react';
 import { FlashcardData, LearningFilter, SRSCardState } from '../types/flashcard';
-import { ALL_LEVELS, getFlashcardsByLevel, getLevelCardCount, getLevelLabel } from '../utils/datasetBuilder';
+import {
+  ALL_LEVELS,
+  getEligibleYojiCards,
+  getFlashcardsByLevel,
+  getLevelCardCount,
+  getLevelLabel,
+  isBunproLevel,
+  isWaniKaniLevel,
+  pickRandomYojiCramCards,
+} from '../utils/datasetBuilder';
 import { SRS_STAGE_LABELS } from '../utils/srs';
 
 interface LearningSelectScreenProps {
@@ -47,16 +56,17 @@ export function LearningSelectScreen({
   );
 
   const bunproSummaries = useMemo(
-    () => levelSummaries.filter((item) => typeof item.level === 'string'),
+    () => levelSummaries.filter((item) => isBunproLevel(item.level)),
     [levelSummaries]
   );
+
   const otherSummary = useMemo(
     () => levelSummaries.find((item) => item.level === 'other'),
     [levelSummaries]
   );
 
   const wkSummaries = useMemo(
-    () => levelSummaries.filter((item) => typeof item.level === 'number'),
+    () => levelSummaries.filter((item) => isWaniKaniLevel(item.level)),
     [levelSummaries]
   );
 
@@ -129,6 +139,11 @@ export function LearningSelectScreen({
     return result;
   }, [selectedIds, cardLookup]);
 
+  const eligibleYojiCards = useMemo(
+    () => (mode === 'cram' ? getEligibleYojiCards(srsById) : []),
+    [mode, srsById]
+  );
+
   const handleLaunch = () => {
     if (selectedCards.length === 0) return;
     onStartLearning(selectedCards);
@@ -137,6 +152,12 @@ export function LearningSelectScreen({
   const handleLaunchCram = () => {
     if (selectedCards.length === 0) return;
     onStartCram(selectedCards);
+  };
+
+  const handleLaunchYojiCram = () => {
+    const picked = pickRandomYojiCramCards(srsById, 10);
+    if (picked.length === 0) return;
+    onStartCram(picked);
   };
 
   const handleConfirmReset = () => {
@@ -187,14 +208,29 @@ export function LearningSelectScreen({
             )}
 
             {mode === 'cram' ? (
-              <button
-                type="button"
-                disabled={selectedCards.length === 0}
-                onClick={handleLaunchCram}
-                className="px-5 py-2 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 transition-colors whitespace-nowrap shrink-0 font-mono tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
-              >
-                Start Cram ({selectedCards.length})
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={eligibleYojiCards.length === 0}
+                  onClick={handleLaunchYojiCram}
+                  title={
+                    eligibleYojiCards.length === 0
+                      ? 'Learn kanji in Learning Mode first to unlock 四字熟語 composed of your known kanji'
+                      : `Cram up to 10 random 四字熟語 from ${eligibleYojiCards.length} matching your known kanji`
+                  }
+                  className="px-4 py-2 text-xs font-semibold rounded-lg border border-slate-200 bg-white text-slate-800 hover:text-slate-900 hover:bg-slate-50 hover:border-slate-300 disabled:bg-slate-50 disabled:text-slate-400 disabled:border-slate-200 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                >
+                  四字熟語 ({eligibleYojiCards.length})
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedCards.length === 0}
+                  onClick={handleLaunchCram}
+                  className="px-5 py-2 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 transition-colors whitespace-nowrap shrink-0 font-mono tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                >
+                  Start Cram ({selectedCards.length})
+                </button>
+              </>
             ) : (
               <>
                 <button
@@ -288,6 +324,35 @@ export function LearningSelectScreen({
                     </button>
                   );
                 })}
+              </div>
+            )}
+
+            {otherSummary && otherSummary.count > 0 && (
+              <div className="space-y-1">
+                <div className="px-3 py-1 text-[11px] font-mono font-semibold text-slate-400 uppercase tracking-wider">
+                  Other
+                </div>
+                <button
+                  key={otherSummary.level}
+                  type="button"
+                  onClick={() => setSelectedLevel(otherSummary.level)}
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
+                    otherSummary.level === selectedLevel
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                  }`}
+                >
+                  <span className="text-xs font-semibold whitespace-nowrap">
+                    {getLevelLabel(otherSummary.level)}
+                  </span>
+                  <span
+                    className={`text-[11px] font-mono tabular-nums whitespace-nowrap ${
+                      otherSummary.level === selectedLevel ? 'text-slate-300' : 'text-slate-400'
+                    }`}
+                  >
+                    {otherSummary.count}
+                  </span>
+                </button>
               </div>
             )}
           </aside>

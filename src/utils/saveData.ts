@@ -1,4 +1,4 @@
-import { FlashcardData, SRSCardState, SRSStage } from '../types/flashcard';
+import { FlashcardData, SRSCardState, SRSStage, SessionSummary } from '../types/flashcard';
 import { getFlashcardById } from './datasetBuilder';
 import { isCardDueForReview, selectNextReviewCardId } from './srs';
 
@@ -17,6 +17,7 @@ export interface SaveDataPayload {
   learningQueueIds: string[];
   learningInitialCount: number;
   activeReviewId: string | null;
+  summaries?: SessionSummary[];
 }
 
 export interface HydratedSaveState {
@@ -25,6 +26,7 @@ export interface HydratedSaveState {
   activeReviewId: string | null;
   learningQueue: FlashcardData[];
   learningInitialCount: number;
+  summaries?: SessionSummary[];
   preferences?: Partial<SavePreferences>;
 }
 
@@ -53,6 +55,7 @@ export function serializeSaveData(params: {
   learningQueue: FlashcardData[];
   learningInitialCount: number;
   activeReviewId: string | null;
+  summaries?: SessionSummary[];
   preferences: SavePreferences;
 }): string {
   const payload: SaveDataPayload = {
@@ -64,6 +67,7 @@ export function serializeSaveData(params: {
     learningQueueIds: params.learningQueue.map((c) => c.id),
     learningInitialCount: params.learningInitialCount,
     activeReviewId: params.activeReviewId,
+    summaries: params.summaries,
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -109,6 +113,10 @@ export function parseAndHydrateSaveData(rawJson: string): HydratedSaveState {
 
     const card = getFlashcardById(id) ?? rawCardsById[id];
     if (!card) continue;
+    const canonicalId = card.id;
+
+    // If a legacy folded/decomposed ID aliases an existing canonical card that already has SRS state, keep the canonical entry.
+    if (canonicalId !== id && srsById[canonicalId]) continue;
 
     const nextReviewAt =
       typeof item.nextReviewAt === 'number' && Number.isFinite(item.nextReviewAt)
@@ -131,9 +139,9 @@ export function parseAndHydrateSaveData(rawJson: string): HydratedSaveState {
         ? Math.max(0, Math.floor(item.incorrectCount))
         : 0;
 
-    cardsById[id] = card;
-    srsById[id] = {
-      id,
+    cardsById[canonicalId] = card;
+    srsById[canonicalId] = {
+      id: canonicalId,
       stage,
       completedAt,
       nextReviewAt,
@@ -144,17 +152,24 @@ export function parseAndHydrateSaveData(rawJson: string): HydratedSaveState {
   }
 
   const learningQueue: FlashcardData[] = [];
+  const seenLearningIds = new Set<string>();
   if (Array.isArray(record.learningQueueIds)) {
     for (const rawId of record.learningQueueIds) {
       if (typeof rawId !== 'string') continue;
       const card = getFlashcardById(rawId);
-      if (card) learningQueue.push(card);
+      if (card && !seenLearningIds.has(card.id)) {
+        seenLearningIds.add(card.id);
+        learningQueue.push(card);
+      }
     }
   } else if (Array.isArray(record.learningQueue)) {
     for (const item of record.learningQueue) {
       if (item && typeof item === 'object' && typeof (item as FlashcardData).id === 'string') {
         const card = getFlashcardById((item as FlashcardData).id) ?? (item as FlashcardData);
-        learningQueue.push(card);
+        if (!seenLearningIds.has(card.id)) {
+          seenLearningIds.add(card.id);
+          learningQueue.push(card);
+        }
       }
     }
   }
@@ -166,9 +181,10 @@ export function parseAndHydrateSaveData(rawJson: string): HydratedSaveState {
 
   const now = Date.now();
   const rawActiveId = typeof record.activeReviewId === 'string' ? record.activeReviewId : null;
+  const resolvedActiveId = rawActiveId ? getFlashcardById(rawActiveId)?.id ?? rawActiveId : null;
   const activeReviewId =
-    rawActiveId && srsById[rawActiveId] && isCardDueForReview(srsById[rawActiveId], now)
-      ? rawActiveId
+    resolvedActiveId && srsById[resolvedActiveId] && isCardDueForReview(srsById[resolvedActiveId], now)
+      ? resolvedActiveId
       : selectNextReviewCardId(srsById, undefined, now);
 
   let preferences: Partial<SavePreferences> | undefined;
@@ -188,12 +204,61 @@ export function parseAndHydrateSaveData(rawJson: string): HydratedSaveState {
     }
   }
 
+  const summaries: SessionSummary[] = [];
+  if (Array.isArray(record.summaries)) {
+    for (const rawSummary of record.summaries) {
+      if (!rawSummary || typeof rawSummary !== 'object' || Array.isArray(rawSummary)) continue;
+      const item = rawSummary as Record<string, unknown>;
+      const mode = item.mode === 'review' || item.mode === 'cram' ? item.mode : null;
+      if (!mode) continue;
+      const completedAt =
+        typeof item.completedAt === 'number' && Number.isFinite(item.completedAt)
+          ? item.completedAt
+          : Date.now();
+      const startedAt =
+        typeof item.startedAt === 'number' && Number.isFinite(item.startedAt)
+          ? item.startedAt
+          : completedAt;
+      const totalAttempts =
+        typeof item.totalAttempts === 'number' && Number.isFinite(item.totalAttempts)
+          ? Math.max(0, Math.floor(item.totalAttempts))
+          : 0;
+      const correctAttempts =
+        typeof item.correctAttempts === 'number' && Number.isFinite(item.correctAttempts)
+          ? Math.min(totalAttempts, Math.max(0, Math.floor(item.correctAttempts)))
+          : 0;
+      const percentCorrect =
+        totalAttempts > 0 ? Math.round((correctAttempts / totalAttempts) * 100) : 0;
+      const incorrectCardIds = Array.isArray(item.incorrectCardIds)
+        ? Array.from(
+            new Set(item.incorrectCardIds.filter((id): id is string => typeof id === 'string'))
+          )
+        : [];
+      const id =
+        typeof item.id === 'string' && item.id
+          ? item.id
+          : `${mode}-${completedAt}-${summaries.length}`;
+      summaries.push({
+        id,
+        mode,
+        startedAt,
+        completedAt,
+        endedEarly: item.endedEarly === true ? true : undefined,
+        totalAttempts,
+        correctAttempts,
+        percentCorrect,
+        incorrectCardIds,
+      });
+    }
+  }
+
   return {
     cardsById,
     srsById,
     activeReviewId,
     learningQueue,
     learningInitialCount,
+    summaries,
     preferences,
   };
 }

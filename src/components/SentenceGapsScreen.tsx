@@ -4,6 +4,8 @@ import {
   ALL_LEVELS,
   getFlashcardsByLevel,
   getLevelLabel,
+  isBunproLevel,
+  isWaniKaniLevel,
 } from '../utils/datasetBuilder';
 
 interface SentenceGapsScreenProps {
@@ -34,16 +36,12 @@ export function SentenceGapsScreen({ headerLeft, onNavigate }: SentenceGapsScree
   const [searchQuery, setSearchQuery] = useState('');
 
   const { allItems, orderedLevels } = useMemo(() => {
-    const wkLevels = ALL_LEVELS.filter((l): l is number => typeof l === 'number').sort(
-      (a, b) => a - b
-    );
-    const bpLevels = ALL_LEVELS.filter((l): l is string => typeof l === 'string');
-    const ordered = [...wkLevels, ...bpLevels];
+    const ordered = ALL_LEVELS;
 
     const items: GapCardItem[] = [];
     for (const lvl of ordered) {
       const categoryLabel = getLevelLabel(lvl);
-      const isBunpro = typeof lvl === 'string';
+      const isBunpro = isBunproLevel(lvl);
       for (const card of getFlashcardsByLevel(lvl)) {
         let tatoebaCount = 0;
         let nadeshikoCount = 0;
@@ -169,8 +167,8 @@ export function SentenceGapsScreen({ headerLeft, onNavigate }: SentenceGapsScree
   const availableLevelsForSelect = useMemo(
     () =>
       orderedLevels.filter((lvl) => {
-        if (categoryGroup === 'wk') return typeof lvl === 'number';
-        if (categoryGroup === 'bunpro') return typeof lvl === 'string';
+        if (categoryGroup === 'wk') return isWaniKaniLevel(lvl);
+        if (categoryGroup === 'bunpro') return isBunproLevel(lvl);
         return true;
       }),
     [orderedLevels, categoryGroup]

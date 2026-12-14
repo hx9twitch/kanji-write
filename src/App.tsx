@@ -4,31 +4,39 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Menu, Play } from 'lucide-react';
+import { Menu, Play, RefreshCw } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  ActiveSessionStats,
   AppView,
   CardSentence,
   FlashcardData,
   ReviewRating,
   SRSCardState,
+  SessionSummary,
+  SessionSummaryMode,
 } from './types/flashcard';
 import {
   SRS_STAGE_LABELS,
+  SRS_STAGE_ORDER,
   computeNextSRSState,
+  createShuffledRankMap,
   formatTimeUntil,
   getNextUpcomingReviewAt,
   graduateFromLearningToQueue,
   isCardDueForReview,
   selectNextReviewCardId,
+  shuffleArray,
 } from './utils/srs';
 import {
   ensureSegmentUnits,
+  getFlashcardById,
   pickRandomSentence,
 } from './utils/datasetBuilder';
 import { VerticalSentence } from './components/VerticalSentence';
 import { AnimatedKanjiWord } from './components/AnimatedKanjiWord';
 import { LearningSelectScreen } from './components/LearningSelectScreen';
+import { SummariesScreen } from './components/SummariesScreen';
 import { InstructionsScreen } from './components/InstructionsScreen';
 import { CreditsScreen } from './components/CreditsScreen';
 import { SentenceGapsScreen } from './components/SentenceGapsScreen';
@@ -37,36 +45,6 @@ import {
   parseAndHydrateSaveData,
   serializeSaveData,
 } from './utils/saveData';
-
-const STORAGE_KEY = 'kotonoha_wk_srs_v9';
-const PREFS_STORAGE_KEY = 'kotonoha_prefs_v1';
-
-function loadPreferences(): SavePreferences {
-  try {
-    const raw = localStorage.getItem(PREFS_STORAGE_KEY);
-    if (!raw) {
-      return {
-        showFurigana: true,
-        showStrokeNumbers: true,
-        highlightTargetYellow: false,
-      };
-    }
-    const parsed = JSON.parse(raw) as Partial<SavePreferences>;
-    return {
-      showFurigana: typeof parsed.showFurigana === 'boolean' ? parsed.showFurigana : true,
-      showStrokeNumbers:
-        typeof parsed.showStrokeNumbers === 'boolean' ? parsed.showStrokeNumbers : true,
-      highlightTargetYellow:
-        typeof parsed.highlightTargetYellow === 'boolean' ? parsed.highlightTargetYellow : false,
-    };
-  } catch {
-    return {
-      showFurigana: true,
-      showStrokeNumbers: true,
-      highlightTargetYellow: false,
-    };
-  }
-}
 
 interface PersistedSession {
   cardsById: Record<string, FlashcardData>;
@@ -77,6 +55,115 @@ interface PersistedSession {
   cramQueue: FlashcardData[];
   cramInitialCount: number;
   cramSourceCards: FlashcardData[];
+  cramStats: ActiveSessionStats;
+  reviewStats: ActiveSessionStats;
+  summaries: SessionSummary[];
+  lastCramSummaryId: string | null;
+  lastReviewSummaryId: string | null;
+}
+
+interface DbSessionPayload {
+  srsById: Record<string, SRSCardState>;
+  activeReviewId: string | null;
+  learningQueueIds: string[];
+  learningInitialCount: number;
+  cramQueueIds: string[];
+  cramInitialCount: number;
+  cramSourceIds: string[];
+  cramStats: ActiveSessionStats;
+  reviewStats: ActiveSessionStats;
+  summaries: SessionSummary[];
+  lastCramSummaryId: string | null;
+  lastReviewSummaryId: string | null;
+}
+
+interface DbFullStateResponse extends DbSessionPayload {
+  preferences: SavePreferences;
+}
+
+const DEFAULT_PREFERENCES: SavePreferences = {
+  showFurigana: true,
+  showStrokeNumbers: true,
+  highlightTargetYellow: false,
+};
+
+function buildEmptySessionStats(): ActiveSessionStats {
+  return {
+    startedAt: null,
+    totalAttempts: 0,
+    correctAttempts: 0,
+    incorrectCardIds: [],
+  };
+}
+
+function normalizeSessionStats(raw: unknown): ActiveSessionStats {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return buildEmptySessionStats();
+  }
+  const item = raw as Partial<ActiveSessionStats>;
+  const totalAttempts =
+    typeof item.totalAttempts === 'number' && Number.isFinite(item.totalAttempts)
+      ? Math.max(0, Math.floor(item.totalAttempts))
+      : 0;
+  const correctAttempts =
+    typeof item.correctAttempts === 'number' && Number.isFinite(item.correctAttempts)
+      ? Math.min(totalAttempts, Math.max(0, Math.floor(item.correctAttempts)))
+      : 0;
+  const incorrectCardIds = Array.isArray(item.incorrectCardIds)
+    ? Array.from(new Set(item.incorrectCardIds.filter((id): id is string => typeof id === 'string')))
+    : [];
+  const startedAt =
+    typeof item.startedAt === 'number' && Number.isFinite(item.startedAt)
+      ? item.startedAt
+      : null;
+
+  return {
+    startedAt,
+    totalAttempts,
+    correctAttempts,
+    incorrectCardIds,
+  };
+}
+
+function recordSessionAttempt(
+  stats: ActiveSessionStats,
+  cardId: string,
+  rating: ReviewRating,
+  timestamp: number
+): ActiveSessionStats {
+  const incorrectCardIds =
+    rating === 'incorrect' && !stats.incorrectCardIds.includes(cardId)
+      ? [...stats.incorrectCardIds, cardId]
+      : stats.incorrectCardIds;
+
+  return {
+    startedAt: stats.startedAt ?? timestamp,
+    totalAttempts: stats.totalAttempts + 1,
+    correctAttempts: stats.correctAttempts + (rating === 'correct' ? 1 : 0),
+    incorrectCardIds,
+  };
+}
+
+function buildSessionSummary(
+  mode: SessionSummaryMode,
+  stats: ActiveSessionStats,
+  completedAt: number,
+  endedEarly: boolean,
+  id: string
+): SessionSummary {
+  const percentCorrect =
+    stats.totalAttempts > 0 ? Math.round((stats.correctAttempts / stats.totalAttempts) * 100) : 0;
+  return {
+    id,
+    mode,
+    startedAt: stats.startedAt ?? completedAt,
+    completedAt,
+    endedEarly: endedEarly ? true : undefined,
+    totalAttempts: stats.totalAttempts,
+    correctAttempts: stats.correctAttempts,
+    percentCorrect,
+    incorrectCardIds: stats.incorrectCardIds,
+  };
 }
 
 function buildEmptySession(): PersistedSession {
@@ -89,83 +176,163 @@ function buildEmptySession(): PersistedSession {
     cramQueue: [],
     cramInitialCount: 0,
     cramSourceCards: [],
+    cramStats: buildEmptySessionStats(),
+    reviewStats: buildEmptySessionStats(),
+    summaries: [],
+    lastCramSummaryId: null,
+    lastReviewSummaryId: null,
   };
 }
 
-function loadSession(): PersistedSession {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return buildEmptySession();
-    const parsed = JSON.parse(raw) as Partial<PersistedSession>;
-    const cardsById = parsed.cardsById ?? {};
-    const rawSrsById = parsed.srsById ?? {};
-    const srsById: Record<string, SRSCardState> = {};
+function toDbSessionPayload(session: PersistedSession): DbSessionPayload {
+  return {
+    srsById: session.srsById,
+    activeReviewId: session.activeReviewId,
+    learningQueueIds: session.learningQueue.map((c) => c.id),
+    learningInitialCount: session.learningInitialCount,
+    cramQueueIds: session.cramQueue.map((c) => c.id),
+    cramInitialCount: session.cramInitialCount,
+    cramSourceIds: session.cramSourceCards.map((c) => c.id),
+    cramStats: session.cramStats,
+    reviewStats: session.reviewStats,
+    summaries: session.summaries,
+    lastCramSummaryId: session.lastCramSummaryId,
+    lastReviewSummaryId: session.lastReviewSummaryId,
+  };
+}
 
-    for (const [id, entry] of Object.entries(rawSrsById)) {
-      if (!entry) continue;
-      srsById[id] = {
-        ...entry,
-        completedAt: entry.completedAt ?? entry.lastReviewedAt ?? null,
-      };
-    }
+function hydrateSessionFromDb(
+  raw: DbFullStateResponse,
+  extraCardsById: Record<string, FlashcardData> = {}
+): {
+  session: PersistedSession;
+  preferences: SavePreferences;
+  initialView: AppView;
+} {
+  const rawSrsById = raw.srsById ?? {};
+  const srsById: Record<string, SRSCardState> = {};
+  const cardsById: Record<string, FlashcardData> = {};
 
-    const learningQueue = Array.isArray(parsed.learningQueue) ? parsed.learningQueue : [];
-    const cramQueue = Array.isArray(parsed.cramQueue) ? parsed.cramQueue : [];
-    const cramSourceCards = Array.isArray(parsed.cramSourceCards) ? parsed.cramSourceCards : [];
-    const now = Date.now();
-    const activeValid =
-      parsed.activeReviewId &&
-      srsById[parsed.activeReviewId] &&
-      isCardDueForReview(srsById[parsed.activeReviewId], now)
-        ? parsed.activeReviewId
-        : selectNextReviewCardId(srsById, undefined, now);
-
-    return {
-      cardsById,
-      srsById,
-      activeReviewId: activeValid,
-      learningQueue,
-      learningInitialCount:
-        typeof parsed.learningInitialCount === 'number'
-          ? parsed.learningInitialCount
-          : learningQueue.length,
-      cramQueue,
-      cramInitialCount:
-        typeof parsed.cramInitialCount === 'number'
-          ? parsed.cramInitialCount
-          : cramQueue.length,
-      cramSourceCards,
+  for (const [id, entry] of Object.entries(rawSrsById)) {
+    if (!entry) continue;
+    const card = getFlashcardById(id) ?? extraCardsById[id];
+    if (!card) continue;
+    const canonicalId = card.id;
+    if (canonicalId !== id && srsById[canonicalId]) continue;
+    cardsById[canonicalId] = card;
+    srsById[canonicalId] = {
+      ...entry,
+      id: canonicalId,
+      completedAt: entry.completedAt ?? entry.lastReviewedAt ?? null,
     };
-  } catch {
-    return buildEmptySession();
   }
+
+  const resolveList = (ids: string[] | undefined): FlashcardData[] => {
+    if (!Array.isArray(ids)) return [];
+    const list: FlashcardData[] = [];
+    const seen = new Set<string>();
+    for (const id of ids) {
+      const card = getFlashcardById(id) ?? extraCardsById[id];
+      if (card && !seen.has(card.id)) {
+        seen.add(card.id);
+        list.push(card);
+      }
+    }
+    return list;
+  };
+
+  const learningQueue = resolveList(raw.learningQueueIds);
+  const cramQueue = resolveList(raw.cramQueueIds);
+  const cramSourceCards = resolveList(raw.cramSourceIds);
+  const summaries = Array.isArray(raw.summaries) ? raw.summaries : [];
+  const now = Date.now();
+
+  const resolvedActiveId = raw.activeReviewId
+    ? getFlashcardById(raw.activeReviewId)?.id ?? raw.activeReviewId
+    : null;
+  const activeValid =
+    resolvedActiveId &&
+    srsById[resolvedActiveId] &&
+    isCardDueForReview(srsById[resolvedActiveId], now)
+      ? resolvedActiveId
+      : selectNextReviewCardId(srsById, undefined, now);
+
+  const session: PersistedSession = {
+    cardsById,
+    srsById,
+    activeReviewId: activeValid,
+    learningQueue,
+    learningInitialCount:
+      typeof raw.learningInitialCount === 'number'
+        ? Math.max(learningQueue.length, raw.learningInitialCount)
+        : learningQueue.length,
+    cramQueue,
+    cramInitialCount:
+      typeof raw.cramInitialCount === 'number'
+        ? Math.max(cramQueue.length, raw.cramInitialCount)
+        : cramQueue.length,
+    cramSourceCards,
+    cramStats: normalizeSessionStats(raw.cramStats),
+    reviewStats: normalizeSessionStats(raw.reviewStats),
+    summaries,
+    lastCramSummaryId:
+      typeof raw.lastCramSummaryId === 'string' ? raw.lastCramSummaryId : null,
+    lastReviewSummaryId:
+      typeof raw.lastReviewSummaryId === 'string' ? raw.lastReviewSummaryId : null,
+  };
+
+  const prefsRaw = raw.preferences ?? DEFAULT_PREFERENCES;
+  const preferences: SavePreferences = {
+    showFurigana:
+      typeof prefsRaw.showFurigana === 'boolean'
+        ? prefsRaw.showFurigana
+        : DEFAULT_PREFERENCES.showFurigana,
+    showStrokeNumbers:
+      typeof prefsRaw.showStrokeNumbers === 'boolean'
+        ? prefsRaw.showStrokeNumbers
+        : DEFAULT_PREFERENCES.showStrokeNumbers,
+    highlightTargetYellow:
+      typeof prefsRaw.highlightTargetYellow === 'boolean'
+        ? prefsRaw.highlightTargetYellow
+        : DEFAULT_PREFERENCES.highlightTargetYellow,
+  };
+
+  let initialView: AppView = 'learning_select';
+  if (session.learningQueue.length > 0) initialView = 'learning';
+  else if (Object.keys(session.srsById).length > 0) initialView = 'review';
+
+  return { session, preferences, initialView };
 }
 
 export default function App() {
-  const [session, setSession] = useState<PersistedSession>(() => loadSession());
-  const [view, setView] = useState<AppView>(() => {
-    const initial = loadSession();
-    if (initial.learningQueue.length > 0) return 'learning';
-    if (Object.keys(initial.srsById).length > 0) return 'review';
-    return 'learning_select';
-  });
+  const [dbStatus, setDbStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [dbError, setDbError] = useState<string | null>(null);
+  const [session, setSession] = useState<PersistedSession>(() => buildEmptySession());
+  const [view, setView] = useState<AppView>('learning_select');
 
   const [now, setNow] = useState<number>(() => Date.now());
   const [isRevealed, setIsRevealed] = useState(false);
-  const [showFurigana, setShowFurigana] = useState(() => loadPreferences().showFurigana);
+  const [showFurigana, setShowFurigana] = useState(DEFAULT_PREFERENCES.showFurigana);
   const [showStrokeNumbers, setShowStrokeNumbers] = useState(
-    () => loadPreferences().showStrokeNumbers
+    DEFAULT_PREFERENCES.showStrokeNumbers
   );
   const [highlightTargetYellow, setHighlightTargetYellow] = useState(
-    () => loadPreferences().highlightTargetYellow
+    DEFAULT_PREFERENCES.highlightTargetYellow
   );
   const [replayCount, setReplayCount] = useState(0);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [isResetAllModalOpen, setIsResetAllModalOpen] = useState(false);
+  const [isMutatingDb, setIsMutatingDb] = useState(false);
   const [importJsonText, setImportJsonText] = useState('');
   const [importError, setImportError] = useState<string | null>(null);
   const [turnToken, setTurnToken] = useState(0);
+  const [sentenceRotateToken, setSentenceRotateToken] = useState(0);
+  const [sentenceOverride, setSentenceOverride] = useState<{
+    key: string;
+    sentence: CardSentence;
+  } | null>(null);
+  const [reviewRanks, setReviewRanks] = useState<Record<string, number>>({});
   const [lastSentenceByCard, setLastSentenceByCard] = useState<Record<string, string>>({});
   const [revealedSentenceUnits, setRevealedSentenceUnits] = useState<Set<string>>(
     () => new Set()
@@ -175,6 +342,54 @@ export default function App() {
   );
   const menuContainerRef = useRef<HTMLDivElement>(null);
   const importFileInputRef = useRef<HTMLInputElement>(null);
+  const lastSyncedSessionJsonRef = useRef<string>('');
+  const lastSyncedPrefsJsonRef = useRef<string>('');
+  const dbWriteQueueRef = useRef<Promise<void>>(Promise.resolve());
+
+  const loadInitialState = useCallback(async () => {
+    setDbStatus('loading');
+    setDbError(null);
+    try {
+      const response = await fetch('/api/state');
+      if (!response.ok) {
+        throw new Error(`Database request failed (${response.status}).`);
+      }
+      const raw = (await response.json()) as DbFullStateResponse;
+      const hydrated = hydrateSessionFromDb(raw);
+      const ranks = createShuffledRankMap(Object.keys(hydrated.session.srsById));
+      const nextSession: PersistedSession =
+        hydrated.initialView === 'review'
+          ? {
+              ...hydrated.session,
+              activeReviewId: selectNextReviewCardId(
+                hydrated.session.srsById,
+                undefined,
+                Date.now(),
+                ranks
+              ),
+            }
+          : hydrated.session;
+
+      lastSyncedSessionJsonRef.current = JSON.stringify(toDbSessionPayload(nextSession));
+      lastSyncedPrefsJsonRef.current = JSON.stringify(hydrated.preferences);
+
+      setReviewRanks(ranks);
+      setSession(nextSession);
+      setShowFurigana(hydrated.preferences.showFurigana);
+      setShowStrokeNumbers(hydrated.preferences.showStrokeNumbers);
+      setHighlightTargetYellow(hydrated.preferences.highlightTargetYellow);
+      setView(hydrated.initialView);
+      setNow(Date.now());
+      setDbStatus('ready');
+    } catch (err) {
+      setDbError(err instanceof Error ? err.message : 'Unable to connect to local database.');
+      setDbStatus('error');
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadInitialState();
+  }, [loadInitialState]);
 
   useEffect(() => {
     const interval = window.setInterval(() => {
@@ -184,27 +399,47 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
-    } catch {
-      // Ignore storage write failures in restricted environments
-    }
-  }, [session]);
+    if (dbStatus !== 'ready') return;
+    const payload = toDbSessionPayload(session);
+    const body = JSON.stringify(payload);
+    if (body === lastSyncedSessionJsonRef.current) return;
+    lastSyncedSessionJsonRef.current = body;
+
+    dbWriteQueueRef.current = dbWriteQueueRef.current.then(async () => {
+      try {
+        await fetch('/api/session', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body,
+        });
+      } catch {
+        // Keep queued writes moving without crashing UI
+      }
+    });
+  }, [session, dbStatus]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(
-        PREFS_STORAGE_KEY,
-        JSON.stringify({
-          showFurigana,
-          showStrokeNumbers,
-          highlightTargetYellow,
-        })
-      );
-    } catch {
-      // Ignore storage write failures in restricted environments
-    }
-  }, [showFurigana, showStrokeNumbers, highlightTargetYellow]);
+    if (dbStatus !== 'ready') return;
+    const body = JSON.stringify({
+      showFurigana,
+      showStrokeNumbers,
+      highlightTargetYellow,
+    });
+    if (body === lastSyncedPrefsJsonRef.current) return;
+    lastSyncedPrefsJsonRef.current = body;
+
+    dbWriteQueueRef.current = dbWriteQueueRef.current.then(async () => {
+      try {
+        await fetch('/api/preferences', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body,
+        });
+      } catch {
+        // Keep queued writes moving without crashing UI
+      }
+    });
+  }, [showFurigana, showStrokeNumbers, highlightTargetYellow, dbStatus]);
 
   useEffect(() => {
     if (!isMenuOpen) return;
@@ -236,8 +471,17 @@ export default function App() {
           const srs = session.srsById[c.id];
           return srs ? isCardDueForReview(srs, now) : false;
         })
-        .sort((a, b) => session.srsById[a.id].nextReviewAt - session.srsById[b.id].nextReviewAt),
-    [activeNonMasteredCards, session.srsById, now]
+        .sort((a, b) => {
+          const srsA = session.srsById[a.id];
+          const srsB = session.srsById[b.id];
+          const stageDiff = SRS_STAGE_ORDER[srsA.stage] - SRS_STAGE_ORDER[srsB.stage];
+          if (stageDiff !== 0) return stageDiff;
+          const rankA = reviewRanks[a.id] ?? Number.MAX_SAFE_INTEGER;
+          const rankB = reviewRanks[b.id] ?? Number.MAX_SAFE_INTEGER;
+          if (rankA !== rankB) return rankA - rankB;
+          return srsA.nextReviewAt - srsB.nextReviewAt;
+        }),
+    [activeNonMasteredCards, session.srsById, now, reviewRanks]
   );
 
   const nextUpcomingReviewAt = useMemo(
@@ -247,11 +491,7 @@ export default function App() {
 
   const totalLearnedCount = Object.keys(session.srsById).length;
 
-  const currentReviewCard =
-    session.activeReviewId &&
-    dueReviewCards.some((c) => c.id === session.activeReviewId)
-      ? session.cardsById[session.activeReviewId] ?? null
-      : dueReviewCards[0] ?? null;
+  const currentReviewCard = dueReviewCards[0] ?? null;
 
   const currentReviewSRS = currentReviewCard
     ? session.srsById[currentReviewCard.id] ?? null
@@ -269,13 +509,20 @@ export default function App() {
           ? currentReviewCard
           : null;
 
+  const currentTurnKey = `${activeFlashcard?.id ?? ''}-${turnToken}`;
+
   // Pick a random sentence whenever a card is newly shown (stable while flipping/toggling)
-  const activeSentence: CardSentence | null = useMemo(() => {
+  const baseSentence: CardSentence | null = useMemo(() => {
     if (!activeFlashcard) return null;
     const prevText = lastSentenceByCard[activeFlashcard.id];
     return pickRandomSentence(activeFlashcard, prevText);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeFlashcard?.id, turnToken]);
+
+  const activeSentence: CardSentence | null =
+    sentenceOverride && sentenceOverride.key === currentTurnKey
+      ? sentenceOverride.sentence
+      : baseSentence;
 
   const otherReviewCardIds = useMemo(() => {
     if (!activeFlashcard) return new Set<string>();
@@ -330,6 +577,8 @@ export default function App() {
       }
       setNow(Date.now());
       setTurnToken((t) => t + 1);
+      setSentenceRotateToken(0);
+      setSentenceOverride(null);
       setIsRevealed(false);
       setReplayCount(0);
       setRevealedSentenceUnits(new Set());
@@ -337,6 +586,24 @@ export default function App() {
     },
     []
   );
+
+  const handleRotateSentence = useCallback(() => {
+    if (!activeFlashcard || !activeSentence || activeFlashcard.sentences.length <= 1) return;
+    const pool = activeFlashcard.sentences;
+    const currentIdx = pool.findIndex((s) => s.sentence === activeSentence.sentence);
+    const nextIdx = currentIdx >= 0 ? (currentIdx + 1) % pool.length : 0;
+    const nextSentence = pool[nextIdx];
+    const key = `${activeFlashcard.id}-${turnToken}`;
+
+    setSentenceOverride({ key, sentence: nextSentence });
+    setLastSentenceByCard((prev) => ({
+      ...prev,
+      [activeFlashcard.id]: nextSentence.sentence,
+    }));
+    setSentenceRotateToken((t) => t + 1);
+    setRevealedSentenceUnits(new Set());
+    setRevealedAnswerKanji(new Set());
+  }, [activeFlashcard, activeSentence, turnToken]);
 
   const handleStartLearning = useCallback((cards: FlashcardData[]) => {
     if (cards.length === 0) return;
@@ -348,6 +615,8 @@ export default function App() {
     setView('learning');
     setNow(Date.now());
     setTurnToken((t) => t + 1);
+    setSentenceRotateToken(0);
+    setSentenceOverride(null);
     setIsRevealed(false);
     setReplayCount(0);
     setRevealedSentenceUnits(new Set());
@@ -385,7 +654,7 @@ export default function App() {
           nextSrsById[prev.activeReviewId] &&
           isCardDueForReview(nextSrsById[prev.activeReviewId], answerTime)
             ? prev.activeReviewId
-            : selectNextReviewCardId(nextSrsById, undefined, answerTime);
+            : selectNextReviewCardId(nextSrsById, undefined, answerTime, reviewRanks);
 
         return {
           ...prev,
@@ -397,20 +666,31 @@ export default function App() {
       });
       advanceTurn(shownCard, shownSentence);
     },
-    [currentLearningCard, activeSentence, advanceTurn]
+    [currentLearningCard, activeSentence, advanceTurn, reviewRanks]
   );
 
   const handleStartCram = useCallback((cards: FlashcardData[]) => {
     if (cards.length === 0) return;
+    const startedAt = Date.now();
+    const shuffledCards = shuffleArray(cards);
     setSession((prev) => ({
       ...prev,
-      cramQueue: cards,
-      cramInitialCount: cards.length,
+      cramQueue: shuffledCards,
+      cramInitialCount: shuffledCards.length,
       cramSourceCards: cards,
+      cramStats: {
+        startedAt,
+        totalAttempts: 0,
+        correctAttempts: 0,
+        incorrectCardIds: [],
+      },
+      lastCramSummaryId: null,
     }));
     setView('cram');
-    setNow(Date.now());
+    setNow(startedAt);
     setTurnToken((t) => t + 1);
+    setSentenceRotateToken(0);
+    setSentenceOverride(null);
     setIsRevealed(false);
     setReplayCount(0);
     setRevealedSentenceUnits(new Set());
@@ -422,15 +702,31 @@ export default function App() {
     (rating: 'correct' | 'incorrect') => {
       const shownCard = currentCramCard;
       const shownSentence = activeSentence;
+      const answerTime = Date.now();
+      const summaryId = `cram-${answerTime}-${Math.random().toString(36).slice(2, 7)}`;
+
       setSession((prev) => {
         const current = prev.cramQueue[0];
         if (!current) return prev;
         const remaining = prev.cramQueue.slice(1);
+        const nextStats = recordSessionAttempt(prev.cramStats, current.id, rating, answerTime);
 
         if (rating === 'incorrect') {
           return {
             ...prev,
             cramQueue: [...remaining, current],
+            cramStats: nextStats,
+          };
+        }
+
+        if (remaining.length === 0) {
+          const summary = buildSessionSummary('cram', nextStats, answerTime, false, summaryId);
+          return {
+            ...prev,
+            cramQueue: [],
+            cramStats: buildEmptySessionStats(),
+            summaries: [summary, ...prev.summaries],
+            lastCramSummaryId: summary.id,
           };
         }
 
@@ -438,6 +734,7 @@ export default function App() {
         return {
           ...prev,
           cramQueue: remaining,
+          cramStats: nextStats,
         };
       });
       advanceTurn(shownCard, shownSentence);
@@ -445,18 +742,105 @@ export default function App() {
     [currentCramCard, activeSentence, advanceTurn]
   );
 
+  const handleCutCram = useCallback(() => {
+    if (session.cramQueue.length === 0) return;
+    const cutTime = Date.now();
+    const summaryId = `cram-${cutTime}-${Math.random().toString(36).slice(2, 7)}`;
+
+    setSession((prev) => {
+      if (prev.cramQueue.length === 0) return prev;
+      const summary = buildSessionSummary('cram', prev.cramStats, cutTime, true, summaryId);
+      return {
+        ...prev,
+        cramQueue: [],
+        cramStats: buildEmptySessionStats(),
+        summaries: [summary, ...prev.summaries],
+        lastCramSummaryId: summary.id,
+      };
+    });
+    setNow(cutTime);
+    setTurnToken((t) => t + 1);
+    setSentenceRotateToken(0);
+    setSentenceOverride(null);
+    setIsRevealed(false);
+    setReplayCount(0);
+    setRevealedSentenceUnits(new Set());
+    setRevealedAnswerKanji(new Set());
+  }, [session.cramQueue.length]);
+
+  const handleAugmentCram = useCallback(
+    (cardsToAdd: FlashcardData[]): { addedCount: number; totalQueueCount: number } => {
+      if (session.cramQueue.length === 0 || cardsToAdd.length === 0) {
+        return { addedCount: 0, totalQueueCount: session.cramQueue.length };
+      }
+
+      const existingIds = new Set(session.cramQueue.map((c) => c.id));
+      const newCards = cardsToAdd.filter((c) => !existingIds.has(c.id));
+      if (newCards.length === 0) {
+        return { addedCount: 0, totalQueueCount: session.cramQueue.length };
+      }
+
+      setSession((prev) => {
+        if (prev.cramQueue.length === 0) return prev;
+        const prevExistingIds = new Set(prev.cramQueue.map((c) => c.id));
+        const prevNewCards = cardsToAdd.filter((c) => !prevExistingIds.has(c.id));
+        if (prevNewCards.length === 0) return prev;
+
+        const sourceIds = new Set(prev.cramSourceCards.map((c) => c.id));
+        const addedSources = prevNewCards.filter((c) => !sourceIds.has(c.id));
+
+        return {
+          ...prev,
+          cramQueue: [...prev.cramQueue, ...prevNewCards],
+          cramInitialCount: prev.cramInitialCount + prevNewCards.length,
+          cramSourceCards: [...prev.cramSourceCards, ...addedSources],
+        };
+      });
+
+      return {
+        addedCount: newCards.length,
+        totalQueueCount: session.cramQueue.length + newCards.length,
+      };
+    },
+    [session.cramQueue]
+  );
+
+  const handleDeleteSummary = useCallback((summaryId: string) => {
+    setSession((prev) => ({
+      ...prev,
+      summaries: prev.summaries.filter((s) => s.id !== summaryId),
+      lastCramSummaryId: prev.lastCramSummaryId === summaryId ? null : prev.lastCramSummaryId,
+      lastReviewSummaryId: prev.lastReviewSummaryId === summaryId ? null : prev.lastReviewSummaryId,
+    }));
+  }, []);
+
+  const handleClearAllSummaries = useCallback(() => {
+    setSession((prev) => ({
+      ...prev,
+      summaries: [],
+      lastCramSummaryId: null,
+      lastReviewSummaryId: null,
+    }));
+  }, []);
+
   const handleReviewAnswer = useCallback(
     (rating: ReviewRating) => {
       const shownCard = currentReviewCard;
       const shownSentence = activeSentence;
       const answerTime = Date.now();
+      const summaryId = `review-${answerTime}-${Math.random().toString(36).slice(2, 7)}`;
+
       setSession((prev) => {
         const targetId =
-          prev.activeReviewId &&
-          prev.srsById[prev.activeReviewId] &&
-          isCardDueForReview(prev.srsById[prev.activeReviewId], answerTime)
-            ? prev.activeReviewId
-            : selectNextReviewCardId(prev.srsById, undefined, answerTime);
+          shownCard &&
+          prev.srsById[shownCard.id] &&
+          isCardDueForReview(prev.srsById[shownCard.id], answerTime)
+            ? shownCard.id
+            : prev.activeReviewId &&
+                prev.srsById[prev.activeReviewId] &&
+                isCardDueForReview(prev.srsById[prev.activeReviewId], answerTime)
+              ? prev.activeReviewId
+              : selectNextReviewCardId(prev.srsById, undefined, answerTime, reviewRanks);
 
         if (!targetId) return prev;
         const prevCardSRS = prev.srsById[targetId];
@@ -468,83 +852,143 @@ export default function App() {
           [targetId]: nextCardSRS,
         };
 
-        const nextActiveId = selectNextReviewCardId(nextSrsById, targetId, answerTime);
+        const nextActiveId = selectNextReviewCardId(
+          nextSrsById,
+          targetId,
+          answerTime,
+          reviewRanks
+        );
+        const nextStats = recordSessionAttempt(prev.reviewStats, targetId, rating, answerTime);
+
+        if (nextActiveId === null) {
+          const summary = buildSessionSummary('review', nextStats, answerTime, false, summaryId);
+          return {
+            ...prev,
+            srsById: nextSrsById,
+            activeReviewId: null,
+            reviewStats: buildEmptySessionStats(),
+            summaries: [summary, ...prev.summaries],
+            lastReviewSummaryId: summary.id,
+          };
+        }
 
         return {
           ...prev,
           srsById: nextSrsById,
           activeReviewId: nextActiveId,
+          reviewStats: nextStats,
+          lastReviewSummaryId: null,
         };
       });
       advanceTurn(shownCard, shownSentence);
     },
-    [currentReviewCard, activeSentence, advanceTurn]
+    [currentReviewCard, activeSentence, advanceTurn, reviewRanks]
   );
 
-  const handleResetCard = useCallback((cardId: string) => {
-    const currentNow = Date.now();
-    setNow(currentNow);
-    setSession((prev) => {
-      const nextCardsById = { ...prev.cardsById };
-      const nextSrsById = { ...prev.srsById };
-      delete nextCardsById[cardId];
-      delete nextSrsById[cardId];
+  const handleResetCard = useCallback(
+    (cardId: string) => {
+      const currentNow = Date.now();
+      setNow(currentNow);
+      setSession((prev) => {
+        const nextCardsById = { ...prev.cardsById };
+        const nextSrsById = { ...prev.srsById };
+        delete nextCardsById[cardId];
+        delete nextSrsById[cardId];
 
-      const nextActiveReviewId =
-        prev.activeReviewId &&
-        prev.activeReviewId !== cardId &&
-        nextSrsById[prev.activeReviewId] &&
-        isCardDueForReview(nextSrsById[prev.activeReviewId], currentNow)
-          ? prev.activeReviewId
-          : selectNextReviewCardId(nextSrsById, undefined, currentNow);
+        const nextActiveReviewId =
+          prev.activeReviewId &&
+          prev.activeReviewId !== cardId &&
+          nextSrsById[prev.activeReviewId] &&
+          isCardDueForReview(nextSrsById[prev.activeReviewId], currentNow)
+            ? prev.activeReviewId
+            : selectNextReviewCardId(nextSrsById, undefined, currentNow, reviewRanks);
 
-      return {
-        ...prev,
-        cardsById: nextCardsById,
-        srsById: nextSrsById,
-        activeReviewId: nextActiveReviewId,
-      };
-    });
-  }, []);
+        return {
+          ...prev,
+          cardsById: nextCardsById,
+          srsById: nextSrsById,
+          activeReviewId: nextActiveReviewId,
+        };
+      });
+    },
+    [reviewRanks]
+  );
 
   const handleOpenResetAllModal = useCallback(() => {
     setIsMenuOpen(false);
     setIsResetAllModalOpen(true);
   }, []);
 
-  const handleConfirmResetAll = useCallback(() => {
+  const handleConfirmResetAll = useCallback(async () => {
+    setIsMutatingDb(true);
     try {
-      localStorage.removeItem(STORAGE_KEY);
-      localStorage.removeItem(PREFS_STORAGE_KEY);
+      const response = await fetch('/api/reset', { method: 'POST' });
+      if (!response.ok) {
+        throw new Error('Failed to reset database.');
+      }
+      const raw = (await response.json()) as DbFullStateResponse;
+      const hydrated = hydrateSessionFromDb(raw);
+      lastSyncedSessionJsonRef.current = JSON.stringify(toDbSessionPayload(hydrated.session));
+      lastSyncedPrefsJsonRef.current = JSON.stringify(hydrated.preferences);
+
+      setReviewRanks({});
+      setSession(hydrated.session);
+      setShowFurigana(hydrated.preferences.showFurigana);
+      setShowStrokeNumbers(hydrated.preferences.showStrokeNumbers);
+      setHighlightTargetYellow(hydrated.preferences.highlightTargetYellow);
+      setView('learning_select');
+      setLastSentenceByCard({});
+      setNow(Date.now());
+      setTurnToken((t) => t + 1);
+      setSentenceRotateToken(0);
+      setSentenceOverride(null);
+      setIsRevealed(false);
+      setReplayCount(0);
+      setRevealedSentenceUnits(new Set());
+      setRevealedAnswerKanji(new Set());
+      setIsResetAllModalOpen(false);
+      setIsMenuOpen(false);
     } catch {
-      // Ignore storage removal failures in restricted environments
+      setIsResetAllModalOpen(false);
+    } finally {
+      setIsMutatingDb(false);
     }
-    setSession(buildEmptySession());
-    setShowFurigana(true);
-    setShowStrokeNumbers(true);
-    setHighlightTargetYellow(false);
-    setView('learning_select');
-    setLastSentenceByCard({});
-    setNow(Date.now());
-    setTurnToken((t) => t + 1);
-    setIsRevealed(false);
-    setReplayCount(0);
-    setRevealedSentenceUnits(new Set());
-    setRevealedAnswerKanji(new Set());
-    setIsResetAllModalOpen(false);
-    setIsMenuOpen(false);
   }, []);
 
-  const switchView = useCallback((nextView: AppView) => {
-    setView(nextView);
-    setNow(Date.now());
-    setTurnToken((t) => t + 1);
-    setIsRevealed(false);
-    setReplayCount(0);
-    setRevealedSentenceUnits(new Set());
-    setRevealedAnswerKanji(new Set());
-    setIsMenuOpen(false);
-  }, []);
+  const switchView = useCallback(
+    (nextView: AppView) => {
+      const enterTime = Date.now();
+      if (nextView === 'review') {
+        const ranks = createShuffledRankMap(Object.keys(session.srsById));
+        setReviewRanks(ranks);
+        setSession((prev) => ({
+          ...prev,
+          activeReviewId: selectNextReviewCardId(prev.srsById, undefined, enterTime, ranks),
+        }));
+      } else if (nextView === 'cram') {
+        setSession((prev) =>
+          prev.cramQueue.length > 1
+            ? {
+                ...prev,
+                cramQueue: shuffleArray(prev.cramQueue),
+              }
+            : prev
+        );
+      }
+
+      setView(nextView);
+      setNow(enterTime);
+      setTurnToken((t) => t + 1);
+      setSentenceRotateToken(0);
+      setSentenceOverride(null);
+      setIsRevealed(false);
+      setReplayCount(0);
+      setRevealedSentenceUnits(new Set());
+      setRevealedAnswerKanji(new Set());
+      setIsMenuOpen(false);
+    },
+    [session.srsById]
+  );
 
   const handleExportSaveData = useCallback(() => {
     const json = serializeSaveData({
@@ -552,6 +996,7 @@ export default function App() {
       learningQueue: session.learningQueue,
       learningInitialCount: session.learningInitialCount,
       activeReviewId: session.activeReviewId,
+      summaries: session.summaries,
       preferences: {
         showFurigana,
         showStrokeNumbers,
@@ -574,6 +1019,7 @@ export default function App() {
     session.learningQueue,
     session.learningInitialCount,
     session.activeReviewId,
+    session.summaries,
     showFurigana,
     showStrokeNumbers,
     highlightTargetYellow,
@@ -606,48 +1052,89 @@ export default function App() {
     []
   );
 
-  const handleApplyImportSaveData = useCallback(() => {
+  const handleApplyImportSaveData = useCallback(async () => {
+    setIsMutatingDb(true);
+    setImportError(null);
     try {
       const hydrated = parseAndHydrateSaveData(importJsonText);
-      setSession({
-        cardsById: hydrated.cardsById,
+      const importBody = {
         srsById: hydrated.srsById,
         activeReviewId: hydrated.activeReviewId,
-        learningQueue: hydrated.learningQueue,
+        learningQueueIds: hydrated.learningQueue.map((c) => c.id),
         learningInitialCount: hydrated.learningInitialCount,
-        cramQueue: [],
+        cramQueueIds: [],
         cramInitialCount: 0,
-        cramSourceCards: [],
+        cramSourceIds: [],
+        cramStats: buildEmptySessionStats(),
+        reviewStats: buildEmptySessionStats(),
+        summaries: hydrated.summaries ?? [],
+        lastCramSummaryId: null,
+        lastReviewSummaryId: null,
+        preferences: hydrated.preferences
+          ? {
+              showFurigana:
+                typeof hydrated.preferences.showFurigana === 'boolean'
+                  ? hydrated.preferences.showFurigana
+                  : showFurigana,
+              showStrokeNumbers:
+                typeof hydrated.preferences.showStrokeNumbers === 'boolean'
+                  ? hydrated.preferences.showStrokeNumbers
+                  : showStrokeNumbers,
+              highlightTargetYellow:
+                typeof hydrated.preferences.highlightTargetYellow === 'boolean'
+                  ? hydrated.preferences.highlightTargetYellow
+                  : highlightTargetYellow,
+            }
+          : undefined,
+      };
+
+      const response = await fetch('/api/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(importBody),
       });
 
-      if (hydrated.preferences) {
-        if (typeof hydrated.preferences.showFurigana === 'boolean') {
-          setShowFurigana(hydrated.preferences.showFurigana);
-        }
-        if (typeof hydrated.preferences.showStrokeNumbers === 'boolean') {
-          setShowStrokeNumbers(hydrated.preferences.showStrokeNumbers);
-        }
-        if (typeof hydrated.preferences.highlightTargetYellow === 'boolean') {
-          setHighlightTargetYellow(hydrated.preferences.highlightTargetYellow);
-        }
+      if (!response.ok) {
+        const errPayload = (await response.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(errPayload?.error || `Failed to save imported data (${response.status}).`);
       }
+
+      const dbState = (await response.json()) as DbFullStateResponse;
+      const synced = hydrateSessionFromDb(dbState, hydrated.cardsById);
+      const ranks = createShuffledRankMap(Object.keys(synced.session.srsById));
+      const finalSession: PersistedSession =
+        synced.initialView === 'review'
+          ? {
+              ...synced.session,
+              activeReviewId: selectNextReviewCardId(
+                synced.session.srsById,
+                undefined,
+                Date.now(),
+                ranks
+              ),
+            }
+          : synced.session;
+
+      lastSyncedSessionJsonRef.current = JSON.stringify(toDbSessionPayload(finalSession));
+      lastSyncedPrefsJsonRef.current = JSON.stringify(synced.preferences);
+
+      setReviewRanks(ranks);
+      setSession(finalSession);
+      setShowFurigana(synced.preferences.showFurigana);
+      setShowStrokeNumbers(synced.preferences.showStrokeNumbers);
+      setHighlightTargetYellow(synced.preferences.highlightTargetYellow);
 
       setLastSentenceByCard({});
       setNow(Date.now());
       setTurnToken((t) => t + 1);
+      setSentenceRotateToken(0);
+      setSentenceOverride(null);
       setIsRevealed(false);
       setReplayCount(0);
       setRevealedSentenceUnits(new Set());
       setRevealedAnswerKanji(new Set());
 
-      if (hydrated.learningQueue.length > 0) {
-        setView('learning');
-      } else if (Object.keys(hydrated.srsById).length > 0) {
-        setView('review');
-      } else {
-        setView('learning_select');
-      }
-
+      setView(synced.initialView);
       setIsImportModalOpen(false);
       setImportJsonText('');
       setImportError(null);
@@ -655,8 +1142,10 @@ export default function App() {
       setImportError(
         err instanceof Error ? err.message : 'Unable to import the provided JSON.'
       );
+    } finally {
+      setIsMutatingDb(false);
     }
-  }, [importJsonText]);
+  }, [importJsonText, showFurigana, showStrokeNumbers, highlightTargetYellow]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -690,6 +1179,7 @@ export default function App() {
       if (
         view === 'learning_select' ||
         view === 'cram_select' ||
+        view === 'summaries' ||
         view === 'instructions' ||
         view === 'credits' ||
         view === 'gaps' ||
@@ -737,6 +1227,7 @@ export default function App() {
   const headingLabel = useMemo(() => {
     if (view === 'learning_select') return 'Learning Select';
     if (view === 'cram_select') return 'Cram Select';
+    if (view === 'summaries') return 'Summaries';
     if (view === 'instructions') return 'Instructions';
     if (view === 'credits') return 'Credits';
     if (view === 'gaps') return 'Sentence Gaps';
@@ -872,6 +1363,22 @@ export default function App() {
               <span className="font-mono text-slate-400">WK 1–60</span>
             </button>
           )}
+
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => switchView('summaries')}
+            className={`w-full flex items-center justify-between px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
+              view === 'summaries'
+                ? 'bg-slate-100 text-slate-900'
+                : 'text-slate-700 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            <span>Review &amp; Cram Summaries</span>
+            <span className="text-xs font-mono text-slate-400 tabular-nums">
+              {session.summaries.length}
+            </span>
+          </button>
 
           <div className="my-1.5 border-t border-slate-100" />
 
@@ -1067,18 +1574,19 @@ export default function App() {
           <div className="mt-5 flex items-center justify-end gap-2.5">
             <button
               type="button"
+              disabled={isMutatingDb}
               onClick={() => setIsImportModalOpen(false)}
-              className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+              className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
             >
               Cancel
             </button>
             <button
               type="button"
-              disabled={!importJsonText.trim()}
+              disabled={!importJsonText.trim() || isMutatingDb}
               onClick={handleApplyImportSaveData}
               className="px-4 py-2 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
             >
-              Import
+              {isMutatingDb ? 'Importing...' : 'Import'}
             </button>
           </div>
         </div>
@@ -1111,22 +1619,85 @@ export default function App() {
           <div className="mt-5 flex items-center justify-end gap-2.5">
             <button
               type="button"
+              disabled={isMutatingDb}
               onClick={() => setIsResetAllModalOpen(false)}
-              className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+              className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
             >
               Cancel
             </button>
             <button
               type="button"
+              disabled={isMutatingDb}
               onClick={handleConfirmResetAll}
-              className="px-4 py-2 text-xs font-semibold rounded-lg bg-red-600 text-white hover:bg-red-700 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700"
+              className="px-4 py-2 text-xs font-semibold rounded-lg bg-red-600 text-white hover:bg-red-700 disabled:opacity-50 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700"
             >
-              Reset All
+              {isMutatingDb ? 'Resetting...' : 'Reset All'}
             </button>
           </div>
         </div>
       </div>
     ) : null;
+
+  const activeCramQueueIds = useMemo(
+    () => new Set(session.cramQueue.map((c) => c.id)),
+    [session.cramQueue]
+  );
+
+  const latestCramSummary = useMemo(
+    () =>
+      session.lastCramSummaryId
+        ? session.summaries.find((s) => s.id === session.lastCramSummaryId) ?? null
+        : null,
+    [session.lastCramSummaryId, session.summaries]
+  );
+
+  const latestReviewSummary = useMemo(
+    () =>
+      session.lastReviewSummaryId
+        ? session.summaries.find((s) => s.id === session.lastReviewSummaryId) ?? null
+        : null,
+    [session.lastReviewSummaryId, session.summaries]
+  );
+
+  const resolveSummaryMissedCards = useCallback(
+    (summary: SessionSummary | null): FlashcardData[] => {
+      if (!summary) return [];
+      return summary.incorrectCardIds
+        .map((id) => getFlashcardById(id) ?? session.cardsById[id] ?? null)
+        .filter((c): c is FlashcardData => Boolean(c));
+    },
+    [session.cardsById]
+  );
+
+  if (dbStatus === 'loading') {
+    return (
+      <div className="h-screen w-screen overflow-hidden bg-slate-50 text-slate-900 flex items-center justify-center p-6">
+        <div className="bg-white border border-slate-200 rounded-2xl px-8 py-6 text-center">
+          <p className="text-sm font-medium text-slate-700">Loading study database...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (dbStatus === 'error') {
+    return (
+      <div className="h-screen w-screen overflow-hidden bg-slate-50 text-slate-900 flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white border border-slate-200 rounded-2xl p-6 text-center space-y-4">
+          <h1 className="text-lg font-semibold text-slate-900">Database Unavailable</h1>
+          <p className="text-sm text-slate-600 leading-relaxed">
+            {dbError ?? 'Unable to connect to the local SQLite database.'}
+          </p>
+          <button
+            type="button"
+            onClick={() => void loadInitialState()}
+            className="px-5 py-2.5 text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+          >
+            Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (view === 'learning_select' || view === 'cram_select') {
     return (
@@ -1138,6 +1709,27 @@ export default function App() {
           onStartLearning={handleStartLearning}
           onStartCram={handleStartCram}
           onResetCard={handleResetCard}
+        />
+        {renderImportModal()}
+        {renderResetAllModal()}
+      </>
+    );
+  }
+
+  if (view === 'summaries') {
+    return (
+      <>
+        <SummariesScreen
+          headerLeft={renderHeadingBar()}
+          summaries={session.summaries}
+          cardsById={session.cardsById}
+          activeCramQueueIds={activeCramQueueIds}
+          activeCramQueueCount={session.cramQueue.length}
+          onNavigate={switchView}
+          onCramCards={handleStartCram}
+          onAugmentCram={handleAugmentCram}
+          onDeleteSummary={handleDeleteSummary}
+          onClearAllSummaries={handleClearAllSummaries}
         />
         {renderImportModal()}
         {renderResetAllModal()}
@@ -1193,12 +1785,43 @@ export default function App() {
           ? SRS_STAGE_LABELS[currentReviewSRS.stage]
           : '';
 
+  const latestCramMissedCards = resolveSummaryMissedCards(latestCramSummary);
+  const latestReviewMissedCards = resolveSummaryMissedCards(latestReviewSummary);
+
   return (
     <div className="h-screen w-screen overflow-hidden bg-slate-50 text-slate-900 flex flex-col justify-between p-4 sm:p-6 lg:p-8 xl:p-10">
       {/* Main 1080p Flashcard Canvas (shared layout for Review Mode and Learning Mode) */}
       <main className="relative flex-1 w-full max-w-[1720px] mx-auto bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 lg:p-10 xl:p-12 grid grid-cols-[180px_minmax(0,1fr)_auto] lg:grid-cols-[220px_minmax(0,1fr)_minmax(220px,auto)] grid-rows-[minmax(0,1fr)] items-stretch gap-4 sm:gap-6 min-h-0">
         {/* Left Zone: Heading Bar */}
-        <header className="self-start z-20">{renderHeadingBar()}</header>
+        <header className="self-start z-20 flex flex-col items-start gap-2.5">
+          {renderHeadingBar()}
+          {(view === 'review' || view === 'cram') && activeFlashcard && activeSentence && (
+            <button
+              type="button"
+              onClick={handleRotateSentence}
+              disabled={activeFlashcard.sentences.length <= 1}
+              title={
+                activeFlashcard.sentences.length <= 1
+                  ? 'Only 1 sentence available for this card'
+                  : 'Rotate to a different example sentence'
+              }
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:text-slate-900 hover:bg-slate-50 disabled:bg-slate-50 disabled:text-slate-400 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>New Sentence</span>
+            </button>
+          )}
+          {view === 'cram' && activeFlashcard && (
+            <button
+              type="button"
+              onClick={handleCutCram}
+              aria-label="End cram early and generate summary"
+              className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:text-slate-900 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+            >
+              End &amp; Summarize
+            </button>
+          )}
+        </header>
 
         {/* Center Stage: Horizontally Centered Large Animated Kanji + Translation Below */}
         <div className="relative self-stretch flex flex-col items-center justify-center text-center min-w-0 px-2">
@@ -1211,7 +1834,7 @@ export default function App() {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -6 }}
                   transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                  className="flex flex-col items-center max-w-3xl w-full"
+                  className="flex flex-col items-center max-w-3xl w-full pb-12"
                 >
                   <p className="text-xs font-mono text-slate-400 mb-2">{stageLabel}</p>
 
@@ -1298,20 +1921,65 @@ export default function App() {
             </div>
           ) : view === 'cram' ? (
             session.cramSourceCards.length > 0 ? (
-              <div className="flex flex-col items-center gap-4 max-w-md">
+              <div className="flex flex-col items-center gap-4 max-w-lg w-full">
                 <h2 className="text-2xl font-semibold text-slate-900">
-                  Cram Session Complete
+                  {latestCramSummary?.endedEarly
+                    ? 'Cram Session Ended Early'
+                    : 'Cram Session Complete'}
                 </h2>
-                <p className="text-sm text-slate-500 leading-relaxed">
-                  {session.cramInitialCount} kanji{' '}
-                  {session.cramInitialCount === 1 ? 'reading' : 'readings'} reviewed without
-                  changing any SRS levels or review timers.
-                </p>
-                <div className="flex flex-wrap items-center justify-center gap-3 mt-1">
+                {latestCramSummary ? (
+                  <div className="w-full space-y-3">
+                    <p className="text-sm font-mono tabular-nums text-slate-600">
+                      {latestCramSummary.percentCorrect}% correct ·{' '}
+                      {latestCramSummary.correctAttempts} / {latestCramSummary.totalAttempts}{' '}
+                      {latestCramSummary.totalAttempts === 1 ? 'answer' : 'answers'} ·{' '}
+                      {latestCramMissedCards.length} missed{' '}
+                      {latestCramMissedCards.length === 1 ? 'card' : 'cards'}
+                    </p>
+                    {latestCramMissedCards.length > 0 && (
+                      <div className="w-full max-h-40 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-left">
+                        <p className="text-xs font-medium text-slate-500 mb-2">
+                          Missed Cards ({latestCramMissedCards.length})
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          {latestCramMissedCards.map((card) => (
+                            <span
+                              key={card.id}
+                              className="px-2.5 py-1 text-xs rounded-md border border-slate-200 bg-white text-slate-800"
+                            >
+                              <span className="font-medium">{card.displayTerm}</span>{' '}
+                              <span className="text-slate-500">{card.displayReading}</span>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-sm text-slate-500 leading-relaxed">
+                    {session.cramInitialCount} kanji{' '}
+                    {session.cramInitialCount === 1 ? 'reading' : 'readings'} reviewed without
+                    changing any SRS levels or review timers.
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center justify-center gap-2.5 mt-1">
+                  {latestCramMissedCards.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handleStartCram(latestCramMissedCards)}
+                      className="px-5 py-2.5 text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                    >
+                      Cram Missed Cards
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => handleStartCram(session.cramSourceCards)}
-                    className="px-5 py-2.5 text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                    className={`px-5 py-2.5 text-sm font-medium rounded-xl transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
+                      latestCramMissedCards.length > 0
+                        ? 'text-slate-700 bg-slate-100 hover:bg-slate-200'
+                        : 'text-white bg-slate-900 hover:bg-slate-800'
+                    }`}
                   >
                     Cram Again
                   </button>
@@ -1321,6 +1989,13 @@ export default function App() {
                     className="px-5 py-2.5 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
                   >
                     Select New Cards
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchView('summaries')}
+                    className="px-4 py-2.5 text-sm font-medium text-slate-700 border border-slate-200 bg-white hover:bg-slate-50 rounded-xl transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                  >
+                    View Summaries
                   </button>
                 </div>
               </div>
@@ -1359,7 +2034,7 @@ export default function App() {
               </button>
             </div>
           ) : activeNonMasteredCards.length === 0 ? (
-            <div className="flex flex-col items-center gap-4 max-w-md">
+            <div className="flex flex-col items-center gap-4 max-w-lg w-full">
               <h2 className="text-2xl font-semibold text-slate-900">
                 All Queued Readings Mastered
               </h2>
@@ -1367,14 +2042,57 @@ export default function App() {
                 All {totalLearnedCount} learned kanji readings have been mastered. Select more from
                 WaniKani levels to keep studying.
               </p>
-              <div className="flex items-center gap-3">
+              {latestReviewSummary && (
+                <div className="w-full rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
+                  <p className="text-xs font-mono tabular-nums text-slate-600">
+                    Review Summary · {latestReviewSummary.percentCorrect}% correct (
+                    {latestReviewSummary.correctAttempts} / {latestReviewSummary.totalAttempts})
+                  </p>
+                  {latestReviewMissedCards.length > 0 && (
+                    <div className="flex flex-wrap justify-center gap-1.5">
+                      {latestReviewMissedCards.map((card) => (
+                        <span
+                          key={card.id}
+                          className="px-2.5 py-1 text-xs rounded-md border border-slate-200 bg-white text-slate-800"
+                        >
+                          <span className="font-medium">{card.displayTerm}</span>{' '}
+                          <span className="text-slate-500">{card.displayReading}</span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                {latestReviewMissedCards.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleStartCram(latestReviewMissedCards)}
+                    className="px-5 py-2.5 text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                  >
+                    Cram Missed Cards
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => switchView('learning_select')}
-                  className="px-5 py-2.5 text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                  className={`px-5 py-2.5 text-sm font-medium rounded-xl transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
+                    latestReviewMissedCards.length > 0
+                      ? 'text-slate-700 bg-slate-100 hover:bg-slate-200'
+                      : 'text-white bg-slate-900 hover:bg-slate-800'
+                  }`}
                 >
                   Open Learning Select
                 </button>
+                {latestReviewSummary && (
+                  <button
+                    type="button"
+                    onClick={() => switchView('summaries')}
+                    className="px-4 py-2.5 text-sm font-medium text-slate-700 border border-slate-200 bg-white hover:bg-slate-50 rounded-xl transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                  >
+                    View Summaries
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleOpenResetAllModal}
@@ -1385,7 +2103,7 @@ export default function App() {
               </div>
             </div>
           ) : (
-            <div className="flex flex-col items-center gap-4 max-w-md">
+            <div className="flex flex-col items-center gap-4 max-w-lg w-full">
               <h2 className="text-2xl font-semibold text-slate-900">
                 No Cards Ready for Review
               </h2>
@@ -1399,28 +2117,99 @@ export default function App() {
                   {formatTimeUntil(nextUpcomingReviewAt, now)}
                 </p>
               )}
-              <button
-                type="button"
-                onClick={() => switchView('learning_select')}
-                className="px-6 py-3 text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
-              >
-                Open Learning Select
-              </button>
+              {latestReviewSummary && (
+                <div className="w-full rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
+                  <p className="text-xs font-mono tabular-nums text-slate-600">
+                    Review Summary · {latestReviewSummary.percentCorrect}% correct (
+                    {latestReviewSummary.correctAttempts} / {latestReviewSummary.totalAttempts}) ·{' '}
+                    {latestReviewMissedCards.length} missed
+                  </p>
+                  {latestReviewMissedCards.length > 0 && (
+                    <div className="flex flex-wrap justify-center gap-1.5 max-h-32 overflow-y-auto">
+                      {latestReviewMissedCards.map((card) => (
+                        <span
+                          key={card.id}
+                          className="px-2.5 py-1 text-xs rounded-md border border-slate-200 bg-white text-slate-800"
+                        >
+                          <span className="font-medium">{card.displayTerm}</span>{' '}
+                          <span className="text-slate-500">{card.displayReading}</span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                {latestReviewMissedCards.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleStartCram(latestReviewMissedCards)}
+                    className="px-5 py-2.5 text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                  >
+                    Cram Missed Cards
+                  </button>
+                )}
+                {latestReviewMissedCards.length > 0 && session.cramQueue.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleAugmentCram(latestReviewMissedCards);
+                      switchView('cram');
+                    }}
+                    className="px-5 py-2.5 text-sm font-medium text-slate-700 border border-slate-200 bg-white hover:bg-slate-50 rounded-xl transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                  >
+                    Add to Current Cram
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => switchView('learning_select')}
+                  className={`px-5 py-2.5 text-sm font-medium rounded-xl transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
+                    latestReviewMissedCards.length > 0
+                      ? 'text-slate-700 bg-slate-100 hover:bg-slate-200'
+                      : 'text-white bg-slate-900 hover:bg-slate-800'
+                  }`}
+                >
+                  Open Learning Select
+                </button>
+                {latestReviewSummary && (
+                  <button
+                    type="button"
+                    onClick={() => switchView('summaries')}
+                    className="px-4 py-2.5 text-sm font-medium text-slate-700 border border-slate-200 bg-white hover:bg-slate-50 rounded-xl transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                  >
+                    View Summaries
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
           {activeFlashcard && activeSentence && isRevealed && (
             <div className="absolute bottom-0 left-0 right-0 flex items-center justify-center gap-3 pointer-events-auto">
-              <a
-                href={`https://www.wanikani.com/kanji/${encodeURIComponent(
-                  activeFlashcard.displayTerm
-                )}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:text-slate-900 hover:bg-slate-50 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
-              >
-                Wanikani
-              </a>
+              {activeFlashcard.wkLevel === 'yoji' ? (
+                <a
+                  href={`https://jisho.org/word/${encodeURIComponent(
+                    activeFlashcard.displayTerm
+                  )}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:text-slate-900 hover:bg-slate-50 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                >
+                  Jisho
+                </a>
+              ) : (
+                <a
+                  href={`https://www.wanikani.com/kanji/${encodeURIComponent(
+                    activeFlashcard.displayTerm
+                  )}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:text-slate-900 hover:bg-slate-50 transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                >
+                  Wanikani
+                </a>
+              )}
               <a
                 href={`https://bunpro.jp/vocabs/${encodeURIComponent(
                   activeSentence.targetWord
@@ -1459,7 +2248,7 @@ export default function App() {
           >
             <AnimatePresence mode="wait">
               <motion.div
-                key={`${activeFlashcard.id}-${turnToken}`}
+                key={`${activeFlashcard.id}-${turnToken}-${sentenceRotateToken}`}
                 initial={{ opacity: 0, y: -4 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: 4 }}
