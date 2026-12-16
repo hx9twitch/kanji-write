@@ -4,11 +4,14 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "postinstall": "node scripts/ensureData.mjs",
     "dev": "tsx server.ts",
     "start": "node server.ts",
+    "prebuild": "node scripts/ensureData.mjs",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
+    "prelint": "node scripts/ensureData.mjs",
     "lint": "tsc --noEmit"
   },
   "dependencies": {

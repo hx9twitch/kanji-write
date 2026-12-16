@@ -28,6 +28,10 @@ interface RawYojiEntry {
 }
 
 export const WK_KANJI: Record<string, WKKanjiEntry> = wkKanjiRaw as Record<string, WKKanjiEntry>;
+function isWkKanji(ch: string): boolean {
+  const entry = WK_KANJI[ch];
+  return Boolean(entry && entry.wk > 0);
+}
 export const WK_BUNPRO_VOCAB: WKBunproVocabEntry[] = wkBunproVocabRaw as WKBunproVocabEntry[];
 export const BUNPRO_EXTRA_VOCAB: WKBunproVocabEntry[] = bunproExtraVocabRaw as WKBunproVocabEntry[];
 export const YOJI_VOCAB: WKBunproVocabEntry[] = (yojiVocabRaw as RawYojiEntry[]).map((y) => ({
@@ -218,7 +222,22 @@ function buildKanjiCandidates(ch: string): ReadingCandidate[] {
     }
 
     for (const f of forms) {
-      if (f.match) exactBases.push(f);
+      if (!f.match) continue;
+      // Fold sokuon counter stems like みっ.つ / よっ.つ / むっ.つ / やっ.つ back to み / よ / む / や
+      // when the base reading already exists in unvoicedSet.
+      if (
+        hira.endsWith('.つ') &&
+        f.match.endsWith('っ') &&
+        f.match.length >= 2 &&
+        unvoicedSet.has(f.match.slice(0, -1))
+      ) {
+        const root = f.match.slice(0, -1);
+        const rootBase = unvoicedBaseByMatch.get(root) ?? root;
+        FOLDED_LEGACY_CARD_ID_MAP.set(`${ch}・${f.match}`, `${ch}・${rootBase}`);
+        exactBases.push({ match: f.match, base: rootBase });
+      } else {
+        exactBases.push(f);
+      }
     }
   }
 
@@ -231,6 +250,8 @@ function buildKanjiCandidates(ch: string): ReadingCandidate[] {
     const voicedStarts: string[] = [];
     const first = eb.match[0];
     if (RENDAKU_MAP[first]) voicedStarts.push(RENDAKU_MAP[first] + eb.match.slice(1));
+    if (first === 'ち') voicedStarts.push('じ' + eb.match.slice(1));
+    if (first === 'つ') voicedStarts.push('ず' + eb.match.slice(1));
     if (HANDAKUTEN_MAP[first]) voicedStarts.push(HANDAKUTEN_MAP[first] + eb.match.slice(1));
 
     const endsSokuonTarget = /[ちつくき]$/.test(eb.match);
@@ -949,10 +970,24 @@ function buildCatalog(): {
     (v) => v.wk === 'other' || (v.id >= 991_000 && v.id < 999_999)
   );
 
-  // Pass 1: Core WaniKani curriculum vocab + missing WK 1-30 kanji bridges
+  // Genuine WK multi-reading irregular words where the same kanji word also has a separate regular reading in WK
+  const GENUINE_SECONDARY_IRREGULAR_IDS = new Set([
+    '一日・ついたち',
+    '身体・からだ',
+    '流行・はやり',
+    '経緯・いきさつ',
+    '疾風・はやて',
+    '他所・よそ',
+  ]);
+
+  const decomposedCoreWords = new Set<string>();
+  const pendingIrregularCoreVocabs: WKBunproVocabEntry[] = [];
+
+  // Pass 1A: Core WaniKani curriculum vocab — regular kanji reading decompositions first
   for (const vocab of coreWkVocabs) {
     const decomposed = decomposeWord(vocab.w, vocab.r);
     if (decomposed) {
+      decomposedCoreWords.add(vocab.w);
       const legacyIrregId = `${vocab.w}・${katakanaToHiragana(vocab.r)}`;
       if (decomposed[0]) {
         const firstCardId = `${decomposed[0].kanji}・${decomposed[0].reading}`;
@@ -963,15 +998,14 @@ function buildCatalog(): {
 
       const rendakuByCard = new Map<string, boolean>();
       for (const part of decomposed) {
-        if (!WK_KANJI[part.kanji]) continue;
+        if (!isWkKanji(part.kanji)) continue;
         const id = `${part.kanji}・${part.reading}`;
         rendakuByCard.set(id, (rendakuByCard.get(id) ?? false) || part.isRendaku);
       }
 
       const seenKanjiInWord = new Set<string>();
       for (const part of decomposed) {
-        const kanjiEntry = WK_KANJI[part.kanji];
-        if (!kanjiEntry) continue;
+        if (!isWkKanji(part.kanji)) continue;
 
         const id = `${part.kanji}・${part.reading}`;
         if (seenKanjiInWord.has(id)) continue;
@@ -1006,26 +1040,34 @@ function buildCatalog(): {
         }
       }
     } else {
-      const readingHira = katakanaToHiragana(vocab.r);
-      const id = `${vocab.w}・${readingHira}`;
-      wkCardIds.add(id);
-      if (!wkAccById.has(id)) {
-        wkAccById.set(id, {
-          id,
-          displayTerm: vocab.w,
-          displayReading: readingHira,
-          isIrregular: true,
-          wkLevel: vocab.wk,
-          vocabs: [vocab],
-        });
-      } else {
-        const acc = wkAccById.get(id);
-        if (acc && typeof acc.wkLevel === 'number' && typeof vocab.wk === 'number' && vocab.wk < acc.wkLevel) {
-          acc.wkLevel = vocab.wk;
-        }
-        if (acc && !acc.vocabs.some((v) => v.w === vocab.w)) {
-          acc.vocabs.push(vocab);
-        }
+      pendingIrregularCoreVocabs.push(vocab);
+    }
+  }
+
+  // Pass 1B: True irregular WK vocabulary (skip secondary JMdict variants of already-decomposed words like 申し申し・もしもし)
+  for (const vocab of pendingIrregularCoreVocabs) {
+    const readingHira = katakanaToHiragana(vocab.r);
+    const id = `${vocab.w}・${readingHira}`;
+    if (decomposedCoreWords.has(vocab.w) && !GENUINE_SECONDARY_IRREGULAR_IDS.has(id)) {
+      continue;
+    }
+    wkCardIds.add(id);
+    if (!wkAccById.has(id)) {
+      wkAccById.set(id, {
+        id,
+        displayTerm: vocab.w,
+        displayReading: readingHira,
+        isIrregular: true,
+        wkLevel: vocab.wk,
+        vocabs: [vocab],
+      });
+    } else {
+      const acc = wkAccById.get(id);
+      if (acc && typeof acc.wkLevel === 'number' && typeof vocab.wk === 'number' && vocab.wk < acc.wkLevel) {
+        acc.wkLevel = vocab.wk;
+      }
+      if (acc && !acc.vocabs.some((v) => v.w === vocab.w)) {
+        acc.vocabs.push(vocab);
       }
     }
   }
@@ -1042,28 +1084,29 @@ function buildCatalog(): {
   }
 
   const getExtraBucketForKanji = (kanji: string): string => {
-    const lastWk = kanjiLastReadingWk.get(kanji) ?? WK_KANJI[kanji]?.wk ?? 60;
+    const lastWk = kanjiLastReadingWk.get(kanji) ?? (WK_KANJI[kanji]?.wk || 60);
     const bucket = Math.min(60, Math.max(10, Math.ceil(lastWk / 10) * 10));
     return `extra_${bucket}`;
   };
 
   const getExtraBucketForWord = (word: string): string => {
     const kanjis = Array.from(word).filter((ch) => KANJI_CHAR_REGEX.test(ch));
-    if (kanjis.some((ch) => !WK_KANJI[ch])) return 'other';
+    if (kanjis.some((ch) => !isWkKanji(ch))) return 'other';
     if (kanjis.length === 0) return 'extra_10';
     const maxLastWk = Math.max(
-      ...kanjis.map((ch) => kanjiLastReadingWk.get(ch) ?? WK_KANJI[ch]?.wk ?? 60)
+      ...kanjis.map((ch) => kanjiLastReadingWk.get(ch) ?? (WK_KANJI[ch]?.wk || 60))
     );
     const bucket = Math.min(60, Math.max(10, Math.ceil(maxLastWk / 10) * 10));
     return `extra_${bucket}`;
   };
 
-  // Pass 2: Extra common words discovered outside core WK/Bunpro
+  // Pass 2: Extra common words discovered outside core WK/Bunpro (bv === 0 only; JLPT/Bunpro bv > 0 goes to Pass 3)
   for (const vocab of extraCommonVocabs) {
+    if (vocab.bv > 0) continue;
     const chars = Array.from(vocab.w);
-    const hasNonWkKanji =
-      vocab.wk === 'other' ||
-      chars.some((ch) => KANJI_CHAR_REGEX.test(ch) && !WK_KANJI[ch]);
+    const hasNonWkKanji = chars.some(
+      (ch) => KANJI_CHAR_REGEX.test(ch) && !isWkKanji(ch)
+    );
 
     if (hasNonWkKanji) {
       const readingHira = katakanaToHiragana(vocab.r);
@@ -1097,15 +1140,14 @@ function buildCatalog(): {
 
       const rendakuByCard = new Map<string, boolean>();
       for (const part of decomposed) {
-        if (!WK_KANJI[part.kanji]) continue;
+        if (!isWkKanji(part.kanji)) continue;
         const id = `${part.kanji}・${part.reading}`;
         rendakuByCard.set(id, (rendakuByCard.get(id) ?? false) || part.isRendaku);
       }
 
       const seenKanjiInWord = new Set<string>();
       for (const part of decomposed) {
-        const kanjiEntry = WK_KANJI[part.kanji];
-        if (!kanjiEntry) continue;
+        if (!isWkKanji(part.kanji)) continue;
 
         const id = `${part.kanji}・${part.reading}`;
         if (seenKanjiInWord.has(id)) continue;
@@ -1258,13 +1300,30 @@ function buildCatalog(): {
       }
     };
 
+    // 0. Curated sentences (sampleCards.ts) prioritized first for foundational cards
+    const curatedList = CURATED_BY_ID.get(acc.id);
+    if (curatedList && curatedList.length > 0) {
+      for (const c of curatedList) {
+        const matchingVocab = acc.vocabs.find((v) => v.w === c.targetWord);
+        addSentence({
+          targetWord: c.targetWord,
+          targetReading: c.targetReading,
+          gloss: cleanGlossForSentence(matchingVocab?.g ?? acc.vocabs[0]?.g ?? ''),
+          sentence: c.sentence,
+          segments: c.segments,
+          translation: c.translation,
+          attribution: 'Curated',
+        });
+      }
+    }
+
     // 1. Collect up to 5 non-AI sentences per source with balanced rendaku representation
     collectUpToForSource(buildTatoebaSentencesForVocab, 5);
     collectUpToForSource(buildNadeshikoSentencesForVocab, 5);
     collectUpToForSource(buildImmersionKitSentencesForVocab, 5);
 
-    // 3. Only if ZERO non-AI sentences exist for this item, fall back to curated / AI generated
-    if (sentences.length === 0) {
+    // 3. If fewer than 2 sentences exist for this item, fall back to curated / AI generated
+    if (sentences.length < 2) {
       if (acc.vocabs.length >= 2) {
         const nonR = acc.vocabs.filter((v) => !rendakuKeys.has(vocabKey(v)));
         const rend = acc.vocabs.filter((v) => rendakuKeys.has(vocabKey(v)));
@@ -1340,6 +1399,7 @@ function buildCatalog(): {
 
   // Bunpro N5-N1 categories for vocabulary not covered in WaniKani levels 1-60
   const allVocabs = [...WK_BUNPRO_VOCAB, ...BUNPRO_EXTRA_VOCAB];
+  const extraWkAccById = new Map<string, CardBuilderAccumulator>();
   const bpAccById = new Map<
     string,
     {
@@ -1379,6 +1439,39 @@ function buildCatalog(): {
 
         const isRendakuUsage = rendakuByCard.get(id) === true;
         const vKey = vocabKey(vocab);
+
+        // If this reading belongs to a WaniKani kanji and was not introduced in WK 1-60,
+        // place it in that kanji's WK Extra section rather than Bunpro.
+        if (isWkKanji(part.kanji)) {
+          const wordMaxKanjiWk = Math.max(
+            kanjiLastReadingWk.get(part.kanji) ?? (WK_KANJI[part.kanji]?.wk || 60),
+            ...Array.from(vocab.w)
+              .filter((ch) => isWkKanji(ch))
+              .map((ch) => WK_KANJI[ch]?.wk || 0)
+          );
+          const candidateBucket = `extra_${Math.min(60, Math.max(10, Math.ceil(wordMaxKanjiWk / 10) * 10))}`;
+          let extraAcc = extraWkAccById.get(id);
+          if (!extraAcc) {
+            extraAcc = {
+              id,
+              displayTerm: part.kanji,
+              displayReading: part.reading,
+              isIrregular: false,
+              wkLevel: candidateBucket,
+              vocabs: [vocab],
+              rendakuVocabKeys: isRendakuUsage ? new Set([vKey]) : new Set(),
+            };
+            extraWkAccById.set(id, extraAcc);
+          } else {
+            if (!extraAcc.vocabs.some((v) => v.w === vocab.w)) {
+              extraAcc.vocabs.push(vocab);
+            }
+            if (isRendakuUsage) {
+              (extraAcc.rendakuVocabKeys ??= new Set()).add(vKey);
+            }
+          }
+          continue;
+        }
 
         let item = bpAccById.get(id);
         if (!item) {
@@ -1425,6 +1518,20 @@ function buildCatalog(): {
     2: 'n2',
     1: 'n1',
   };
+
+  for (const extraAcc of extraWkAccById.values()) {
+    const sentences = buildSentencesForAcc(extraAcc);
+    const card: FlashcardData = {
+      id: extraAcc.id,
+      displayTerm: extraAcc.displayTerm,
+      displayReading: extraAcc.displayReading,
+      isIrregular: false,
+      wkLevel: extraAcc.wkLevel,
+      sentences,
+    };
+    const list = byLevel.get(extraAcc.wkLevel);
+    if (list) list.push(card);
+  }
 
   for (const [id, item] of bpAccById.entries()) {
     const levelKey = BV_TO_KEY[item.maxBv] ?? 'n1';
@@ -1679,3 +1786,456 @@ export function createRandomReviewTestPool(count = 10): {
 
   return { cardsById, srsById };
 }
+
+export interface DictionaryWordEntry {
+  key: string;
+  w: string;
+  r: string;
+  g: string;
+  pos: string;
+  wkLevel: number | null;
+  bunproLevel: number | null;
+  kanjis: string[];
+  kanjiReadings: { kanji: string; reading: string }[];
+  isIrregular: boolean;
+}
+
+export interface DictionaryReadingGroup {
+  reading: string;
+  label: string;
+  isIrregular: boolean;
+  cardLevel: number | string | null;
+  words: DictionaryWordEntry[];
+}
+
+export interface DictionaryKanjiSummary {
+  kanji: string;
+  meanings: string[];
+  onReadings: string[];
+  kunReadings: string[];
+  wkKanjiLevel: number;
+  firstLevel: number | string;
+  firstLevelLabel: string;
+  wordCount: number;
+  readingCount: number;
+}
+
+export interface DictionaryKanjiSection {
+  level: number | string;
+  label: string;
+  kanjis: DictionaryKanjiSummary[];
+}
+
+export interface DictionaryKanjiDetail {
+  summary: DictionaryKanjiSummary;
+  readingGroups: DictionaryReadingGroup[];
+}
+
+export interface DictionaryExampleSentence {
+  sentence: string;
+  translation: string;
+  attribution: string;
+}
+
+interface DictionaryIndex {
+  allWords: DictionaryWordEntry[];
+  missingLevelWords: DictionaryWordEntry[];
+  sections: DictionaryKanjiSection[];
+  kanjiSummaryMap: Map<string, DictionaryKanjiSummary>;
+  kanjiDetailMap: Map<string, DictionaryKanjiDetail>;
+  allKanjiSummaries: DictionaryKanjiSummary[];
+}
+
+let cachedDictionaryIndex: DictionaryIndex | null = null;
+
+function buildDictionaryIndex(): DictionaryIndex {
+  if (cachedDictionaryIndex) return cachedDictionaryIndex;
+
+  const levelOrderMap = new Map<string, number>();
+  ALL_LEVELS.forEach((lvl, idx) => levelOrderMap.set(String(lvl), idx));
+
+  const getLevelRank = (wkLevel: number | null, bunproLevel: number | null): number => {
+    if (wkLevel !== null) return wkLevel; // 1..60
+    if (bunproLevel !== null) return 100 + (6 - bunproLevel); // 101 (N5) .. 105 (N1)
+    return 999; // NOT FOUND
+  };
+
+  // 1. Merge and deduplicate all vocabulary entries by w・r
+  const wordMap = new Map<string, DictionaryWordEntry>();
+  const allRawVocabs = [...WK_BUNPRO_VOCAB, ...BUNPRO_EXTRA_VOCAB];
+
+  const extractKanjisInWord = (w: string): string[] => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const chars = Array.from(w);
+    for (let i = 0; i < chars.length; i++) {
+      let ch = chars[i];
+      if (ch === '々' && i > 0) ch = chars[i - 1];
+      if (EXACT_KANJI_REGEX.test(ch) && !seen.has(ch)) {
+        seen.add(ch);
+        out.push(ch);
+      }
+    }
+    return out;
+  };
+
+  for (const v of allRawVocabs) {
+    const r = katakanaToHiragana(v.r);
+    const key = `${v.w}・${r}`;
+    const wkLvl = typeof v.wk === 'number' && v.wk >= 1 && v.wk <= 60 ? v.wk : null;
+    const bpLvl = typeof v.bv === 'number' && v.bv >= 1 && v.bv <= 5 ? v.bv : null;
+
+    const existing = wordMap.get(key);
+    if (existing) {
+      if (wkLvl !== null && (existing.wkLevel === null || wkLvl < existing.wkLevel)) {
+        existing.wkLevel = wkLvl;
+      }
+      if (bpLvl !== null && (existing.bunproLevel === null || bpLvl > existing.bunproLevel)) {
+        existing.bunproLevel = bpLvl;
+      }
+      if (!existing.g && v.g) existing.g = v.g;
+      continue;
+    }
+
+    const decomposed = decomposeWord(v.w, r);
+    const kanjiReadings: { kanji: string; reading: string }[] = [];
+    const seenKR = new Set<string>();
+    if (decomposed) {
+      for (const part of decomposed) {
+        if (!EXACT_KANJI_REGEX.test(part.kanji)) continue;
+        const krKey = `${part.kanji}・${part.reading}`;
+        if (!seenKR.has(krKey)) {
+          seenKR.add(krKey);
+          kanjiReadings.push({ kanji: part.kanji, reading: part.reading });
+        }
+      }
+    }
+
+    wordMap.set(key, {
+      key,
+      w: v.w,
+      r,
+      g: cleanGlossForSentence(v.g || ''),
+      pos: v.pos || '',
+      wkLevel: wkLvl,
+      bunproLevel: bpLvl,
+      kanjis: extractKanjisInWord(v.w),
+      kanjiReadings,
+      isIrregular: decomposed === null,
+    });
+  }
+
+  const allWords = Array.from(wordMap.values()).sort((a, b) => {
+    const ra = getLevelRank(a.wkLevel, a.bunproLevel);
+    const rb = getLevelRank(b.wkLevel, b.bunproLevel);
+    if (ra !== rb) return ra - rb;
+    return a.w.localeCompare(b.w, 'ja') || a.r.localeCompare(b.r, 'ja');
+  });
+
+  const missingLevelWords = allWords.filter(
+    (w) => w.wkLevel === null && w.bunproLevel === null
+  );
+
+  // 2. Group words per kanji -> reading -> DictionaryWordEntry[]
+  const wordsByKanjiReading = new Map<string, Map<string, DictionaryWordEntry[]>>();
+  const totalWordsByKanji = new Map<string, number>();
+
+  for (const word of allWords) {
+    if (word.kanjis.length === 0) continue;
+    for (const ch of word.kanjis) {
+      totalWordsByKanji.set(ch, (totalWordsByKanji.get(ch) ?? 0) + 1);
+      let rMap = wordsByKanjiReading.get(ch);
+      if (!rMap) {
+        rMap = new Map();
+        wordsByKanjiReading.set(ch, rMap);
+      }
+
+      const matchedReadings = word.kanjiReadings
+        .filter((kr) => kr.kanji === ch)
+        .map((kr) => kr.reading);
+
+      if (matchedReadings.length > 0) {
+        for (const reading of matchedReadings) {
+          const list = rMap.get(reading) ?? [];
+          list.push(word);
+          rMap.set(reading, list);
+        }
+      } else {
+        const list = rMap.get('__irregular__') ?? [];
+        list.push(word);
+        rMap.set('__irregular__', list);
+      }
+    }
+  }
+
+  // 3. Determine the FIRST level or category where each kanji appears across ALL_LEVELS
+  const firstLevelByKanji = new Map<string, number | string>();
+  const orderedKanjiAppeared: string[] = [];
+
+  for (const lvl of ALL_LEVELS) {
+    for (const card of CATALOG_BY_LEVEL.get(lvl) ?? []) {
+      for (const ch of Array.from(card.displayTerm)) {
+        if (EXACT_KANJI_REGEX.test(ch) && !firstLevelByKanji.has(ch)) {
+          firstLevelByKanji.set(ch, lvl);
+          orderedKanjiAppeared.push(ch);
+        }
+      }
+    }
+  }
+
+  // Ensure every kanji present in any dictionary word also has a first level assignment
+  for (const ch of totalWordsByKanji.keys()) {
+    if (firstLevelByKanji.has(ch)) continue;
+    const wk = WK_KANJI[ch]?.wk ?? 0;
+    if (wk > 0) {
+      firstLevelByKanji.set(ch, wk);
+      orderedKanjiAppeared.push(ch);
+    } else {
+      const rMap = wordsByKanjiReading.get(ch);
+      let bestLevel: number | string = 'other';
+      let bestRank = Number.MAX_SAFE_INTEGER;
+      if (rMap) {
+        for (const words of rMap.values()) {
+          for (const w of words) {
+            const candidateLvl: number | string =
+              w.wkLevel !== null
+                ? w.wkLevel
+                : w.bunproLevel !== null
+                  ? `n${w.bunproLevel}`
+                  : 'other';
+            const rank = levelOrderMap.get(String(candidateLvl)) ?? Number.MAX_SAFE_INTEGER;
+            if (rank < bestRank) {
+              bestRank = rank;
+              bestLevel = candidateLvl;
+            }
+          }
+        }
+      }
+      firstLevelByKanji.set(ch, bestLevel);
+      orderedKanjiAppeared.push(ch);
+    }
+  }
+
+  // 4. Build KanjiSummary + KanjiDetail maps
+  const kanjiSummaryMap = new Map<string, DictionaryKanjiSummary>();
+  const kanjiDetailMap = new Map<string, DictionaryKanjiDetail>();
+
+  for (const ch of orderedKanjiAppeared) {
+    const wordCount = totalWordsByKanji.get(ch) ?? 0;
+    if (wordCount === 0) continue;
+
+    const kEntry = WK_KANJI[ch];
+    const firstLevel = firstLevelByKanji.get(ch) ?? 'other';
+    const rMap = wordsByKanjiReading.get(ch) ?? new Map<string, DictionaryWordEntry[]>();
+
+    const readingGroups: DictionaryReadingGroup[] = [];
+    for (const [reading, words] of rMap.entries()) {
+      const isIrregular = reading === '__irregular__';
+      const card = isIrregular ? undefined : getFlashcardById(`${ch}・${reading}`);
+      const cardLevel = card ? card.wkLevel : null;
+      readingGroups.push({
+        reading,
+        label: isIrregular ? 'Irregular / Ateji' : reading,
+        isIrregular,
+        cardLevel,
+        words,
+      });
+    }
+
+    readingGroups.sort((a, b) => {
+      if (a.isIrregular !== b.isIrregular) return Number(a.isIrregular) - Number(b.isIrregular);
+      const rankA =
+        a.cardLevel !== null
+          ? levelOrderMap.get(String(a.cardLevel)) ?? Number.MAX_SAFE_INTEGER
+          : Number.MAX_SAFE_INTEGER - 1;
+      const rankB =
+        b.cardLevel !== null
+          ? levelOrderMap.get(String(b.cardLevel)) ?? Number.MAX_SAFE_INTEGER
+          : Number.MAX_SAFE_INTEGER - 1;
+      if (rankA !== rankB) return rankA - rankB;
+      if (b.words.length !== a.words.length) return b.words.length - a.words.length;
+      return a.reading.localeCompare(b.reading, 'ja');
+    });
+
+    const summary: DictionaryKanjiSummary = {
+      kanji: ch,
+      meanings: kEntry?.m ?? [],
+      onReadings: kEntry?.on ?? [],
+      kunReadings: kEntry?.kun ?? [],
+      wkKanjiLevel: kEntry?.wk ?? 0,
+      firstLevel,
+      firstLevelLabel: getLevelLabel(firstLevel),
+      wordCount,
+      readingCount: readingGroups.length,
+    };
+
+    kanjiSummaryMap.set(ch, summary);
+    kanjiDetailMap.set(ch, { summary, readingGroups });
+  }
+
+  // 5. Group kanji summaries into ALL_LEVELS sections
+  const sectionMap = new Map<string, DictionaryKanjiSummary[]>();
+  for (const lvl of ALL_LEVELS) {
+    sectionMap.set(String(lvl), []);
+  }
+  for (const summary of kanjiSummaryMap.values()) {
+    const key = String(summary.firstLevel);
+    const arr = sectionMap.get(key);
+    if (arr) arr.push(summary);
+  }
+
+  const sections: DictionaryKanjiSection[] = [];
+  const allKanjiSummaries: DictionaryKanjiSummary[] = [];
+  for (const lvl of ALL_LEVELS) {
+    const kanjis = sectionMap.get(String(lvl)) ?? [];
+    if (kanjis.length === 0) continue;
+    sections.push({
+      level: lvl,
+      label: getLevelLabel(lvl),
+      kanjis,
+    });
+    allKanjiSummaries.push(...kanjis);
+  }
+
+  cachedDictionaryIndex = {
+    allWords,
+    missingLevelWords,
+    sections,
+    kanjiSummaryMap,
+    kanjiDetailMap,
+    allKanjiSummaries,
+  };
+  return cachedDictionaryIndex;
+}
+
+export function getDictionarySections(): DictionaryKanjiSection[] {
+  return buildDictionaryIndex().sections;
+}
+
+export function getDictionaryKanjiDetail(kanji: string): DictionaryKanjiDetail | null {
+  return buildDictionaryIndex().kanjiDetailMap.get(kanji) ?? null;
+}
+
+export function getDictionaryMissingLevelWords(): DictionaryWordEntry[] {
+  return buildDictionaryIndex().missingLevelWords;
+}
+
+export function getDictionaryStats(): { totalKanji: number; totalWords: number; missingLevelCount: number } {
+  const idx = buildDictionaryIndex();
+  return {
+    totalKanji: idx.allKanjiSummaries.length,
+    totalWords: idx.allWords.length,
+    missingLevelCount: idx.missingLevelWords.length,
+  };
+}
+
+export function getDictionaryWordExamples(word: string, reading: string): DictionaryExampleSentence[] {
+  const out: DictionaryExampleSentence[] = [];
+  const seen = new Set<string>();
+
+  const tatoeba = TATOEBA_POOL[word] ?? [];
+  for (const [surface, trans, eng] of tatoeba) {
+    const { plain } = parseTatoebaTranscription(trans, surface, reading);
+    if (!seen.has(plain)) {
+      seen.add(plain);
+      out.push({ sentence: plain, translation: eng, attribution: 'Tatoeba' });
+    }
+    if (out.length >= 2) break;
+  }
+  return out;
+}
+
+export function searchDictionary(rawQuery: string): {
+  kanjis: DictionaryKanjiSummary[];
+  words: DictionaryWordEntry[];
+} {
+  const idx = buildDictionaryIndex();
+  const q = rawQuery.trim();
+  if (!q) return { kanjis: [], words: [] };
+
+  const qLower = q.toLowerCase();
+  const qHira = katakanaToHiragana(qLower);
+  const queryHasKanji = EXACT_KANJI_REGEX.test(q);
+  const queryIsAscii = /^[a-z0-9\s\-']+$/i.test(q);
+
+  // 1. Match words
+  const exactWords: DictionaryWordEntry[] = [];
+  const prefixWords: DictionaryWordEntry[] = [];
+  const containsWords: DictionaryWordEntry[] = [];
+
+  for (const w of idx.allWords) {
+    const wMatchExact = w.w === q || w.r === qHira;
+    if (wMatchExact) {
+      exactWords.push(w);
+      continue;
+    }
+    if (w.w.startsWith(q) || w.r.startsWith(qHira)) {
+      prefixWords.push(w);
+      continue;
+    }
+    if (w.w.includes(q) || w.r.includes(qHira)) {
+      containsWords.push(w);
+      continue;
+    }
+    if (queryIsAscii && w.g.toLowerCase().includes(qLower)) {
+      containsWords.push(w);
+    }
+  }
+
+  const matchedWords = [...exactWords, ...prefixWords, ...containsWords];
+
+  // 2. Match kanji directly from query characters, meanings, readings, or top matched words
+  const kanjiResults: DictionaryKanjiSummary[] = [];
+  const seenKanji = new Set<string>();
+  const pushKanji = (ch: string) => {
+    if (seenKanji.has(ch)) return;
+    const summary = idx.kanjiSummaryMap.get(ch);
+    if (summary) {
+      seenKanji.add(ch);
+      kanjiResults.push(summary);
+    }
+  };
+
+  if (queryHasKanji) {
+    for (const ch of Array.from(q)) {
+      if (EXACT_KANJI_REGEX.test(ch)) pushKanji(ch);
+    }
+  }
+
+  for (const k of idx.allKanjiSummaries) {
+    if (k.kanji === q) pushKanji(k.kanji);
+  }
+
+  if (!queryHasKanji) {
+    // Match kanji appearing in exact word matches first (e.g. searching "ごちそう" surfaces 馳, 走)
+    for (const w of exactWords) {
+      for (const ch of w.kanjis) pushKanji(ch);
+    }
+    // Match kanji on/kun readings or English meanings
+    for (const k of idx.allKanjiSummaries) {
+      if (seenKanji.has(k.kanji)) continue;
+      if (queryIsAscii) {
+        if (k.meanings.some((m) => m.toLowerCase().includes(qLower))) {
+          pushKanji(k.kanji);
+        }
+      } else {
+        const readings = [...k.onReadings, ...k.kunReadings].map((r) =>
+          cleanReadingStem(r)
+        );
+        if (readings.some((r) => r === qHira)) {
+          pushKanji(k.kanji);
+        }
+      }
+    }
+    // Also surface kanji from prefix word matches
+    for (const w of prefixWords.slice(0, 20)) {
+      for (const ch of w.kanjis) pushKanji(ch);
+    }
+  }
+
+  return {
+    kanjis: kanjiResults.slice(0, 48),
+    words: matchedWords.slice(0, 250),
+  };
+}
+

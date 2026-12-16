@@ -40,6 +40,7 @@ import { SummariesScreen } from './components/SummariesScreen';
 import { InstructionsScreen } from './components/InstructionsScreen';
 import { CreditsScreen } from './components/CreditsScreen';
 import { SentenceGapsScreen } from './components/SentenceGapsScreen';
+import { DictionaryScreen } from './components/DictionaryScreen';
 import {
   SavePreferences,
   parseAndHydrateSaveData,
@@ -1179,6 +1180,7 @@ export default function App() {
       if (
         view === 'learning_select' ||
         view === 'cram_select' ||
+        view === 'dictionary' ||
         view === 'summaries' ||
         view === 'instructions' ||
         view === 'credits' ||
@@ -1227,6 +1229,7 @@ export default function App() {
   const headingLabel = useMemo(() => {
     if (view === 'learning_select') return 'Learning Select';
     if (view === 'cram_select') return 'Cram Select';
+    if (view === 'dictionary') return 'Dictionary';
     if (view === 'summaries') return 'Summaries';
     if (view === 'instructions') return 'Instructions';
     if (view === 'credits') return 'Credits';
@@ -1363,6 +1366,20 @@ export default function App() {
               <span className="font-mono text-slate-400">WK 1–60</span>
             </button>
           )}
+
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => switchView('dictionary')}
+            className={`w-full flex items-center justify-between px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
+              view === 'dictionary'
+                ? 'bg-slate-100 text-slate-900'
+                : 'text-slate-700 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            <span>Dictionary</span>
+            <span className="text-xs font-mono text-slate-400">Kanji &amp; Words</span>
+          </button>
 
           <button
             type="button"
@@ -1754,6 +1771,19 @@ export default function App() {
     return (
       <>
         <CreditsScreen
+          headerLeft={renderHeadingBar()}
+          onNavigate={switchView}
+        />
+        {renderImportModal()}
+        {renderResetAllModal()}
+      </>
+    );
+  }
+
+  if (view === 'dictionary') {
+    return (
+      <>
+        <DictionaryScreen
           headerLeft={renderHeadingBar()}
           onNavigate={switchView}
         />

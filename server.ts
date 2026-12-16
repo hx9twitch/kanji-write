@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
+import { ensureDatasets } from './scripts/ensureData.mjs';
 import {
   readFullState,
   resetAllDatabaseState,
@@ -10,6 +11,7 @@ import {
 } from './server/db.ts';
 
 async function startServer(): Promise<void> {
+  await ensureDatasets();
   const app = express();
   const port = Number(process.env.PORT || 3000);
   const isProd = process.env.NODE_ENV === 'production';
