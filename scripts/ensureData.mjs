@@ -2014,8 +2014,10 @@ export async function ensureDatasets() {
     fs.writeFileSync(path.join(DATA_DIR, 'yojiVocab.json'), JSON.stringify(yojiVocab));
     fs.writeFileSync(path.join(DATA_DIR, 'tatoebaPool.json'), JSON.stringify(tatoebaPool));
     fs.writeFileSync(path.join(DATA_DIR, 'yojiTatoebaPool.json'), JSON.stringify(yojiTatoebaPool));
-    fs.writeFileSync(path.join(DATA_DIR, 'nadeshikoPool.json'), '{}');
-    fs.writeFileSync(path.join(DATA_DIR, 'immersionKitPool.json'), '{}');
+    const existingNadeshiko = fs.existsSync(path.join(DATA_DIR, 'nadeshikoPool.json')) ? fs.readFileSync(path.join(DATA_DIR, 'nadeshikoPool.json'), 'utf-8') : '{}';
+    const existingImmersion = fs.existsSync(path.join(DATA_DIR, 'immersionKitPool.json')) ? fs.readFileSync(path.join(DATA_DIR, 'immersionKitPool.json'), 'utf-8') : '{}';
+    fs.writeFileSync(path.join(DATA_DIR, 'nadeshikoPool.json'), existingNadeshiko);
+    fs.writeFileSync(path.join(DATA_DIR, 'immersionKitPool.json'), existingImmersion);
     fs.writeFileSync(path.join(DATA_DIR, 'wikiPlacePool.json'), JSON.stringify(wikiPlacePool));
     fs.writeFileSync(path.join(DATA_DIR, 'kanjivgStrokes.json'), JSON.stringify(strokesOut));
     fs.writeFileSync(VERSION_FILE, DATASET_VERSION);
