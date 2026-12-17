@@ -30,7 +30,7 @@ export function LearningSelectScreen({
   onStartCram,
   onResetCard,
 }: LearningSelectScreenProps) {
-  const [selectedLevel, setSelectedLevel] = useState<number | string>('n5');
+  const [selectedLevel, setSelectedLevel] = useState<number | string>(1);
   const [filter, setFilter] = useState<LearningFilter>('all');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [pendingResetCard, setPendingResetCard] = useState<FlashcardData | null>(null);

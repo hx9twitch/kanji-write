@@ -39,8 +39,8 @@ import { LearningSelectScreen } from './components/LearningSelectScreen';
 import { SummariesScreen } from './components/SummariesScreen';
 import { InstructionsScreen } from './components/InstructionsScreen';
 import { CreditsScreen } from './components/CreditsScreen';
-import { SentenceGapsScreen } from './components/SentenceGapsScreen';
 import { DictionaryScreen } from './components/DictionaryScreen';
+import { AnalyticsScreen } from './components/AnalyticsScreen';
 import {
   SavePreferences,
   parseAndHydrateSaveData,
@@ -341,6 +341,7 @@ export default function App() {
   const [revealedAnswerKanji, setRevealedAnswerKanji] = useState<Set<number>>(
     () => new Set()
   );
+  const [dictionaryInitialKanji, setDictionaryInitialKanji] = useState<string | null>(null);
   const menuContainerRef = useRef<HTMLDivElement>(null);
   const importFileInputRef = useRef<HTMLInputElement>(null);
   const lastSyncedSessionJsonRef = useRef<string>('');
@@ -1181,6 +1182,7 @@ export default function App() {
         view === 'learning_select' ||
         view === 'cram_select' ||
         view === 'dictionary' ||
+        view === 'analytics' ||
         view === 'summaries' ||
         view === 'instructions' ||
         view === 'credits' ||
@@ -1193,12 +1195,12 @@ export default function App() {
       if (event.code === 'Space' || event.key === 'Enter') {
         event.preventDefault();
         setIsRevealed((prev) => !prev);
-      } else if (event.key === '1' || event.key === 'ArrowLeft') {
+      } else if ((event.key === '1' || event.key === 'ArrowLeft') && isRevealed) {
         event.preventDefault();
         if (view === 'learning') handleLearningAnswer('incorrect');
         else if (view === 'cram') handleCramAnswer('incorrect');
         else handleReviewAnswer('incorrect');
-      } else if (event.key === '2' || event.key === 'ArrowRight') {
+      } else if ((event.key === '2' || event.key === 'ArrowRight') && isRevealed) {
         event.preventDefault();
         if (view === 'learning') handleLearningAnswer('correct');
         else if (view === 'cram') handleCramAnswer('correct');
@@ -1230,10 +1232,10 @@ export default function App() {
     if (view === 'learning_select') return 'Learning Select';
     if (view === 'cram_select') return 'Cram Select';
     if (view === 'dictionary') return 'Dictionary';
+    if (view === 'analytics' || view === 'gaps') return 'Analytics';
     if (view === 'summaries') return 'Summaries';
     if (view === 'instructions') return 'Instructions';
     if (view === 'credits') return 'Credits';
-    if (view === 'gaps') return 'Sentence Gaps';
     if (view === 'learning') {
       const done = Math.max(0, session.learningInitialCount - session.learningQueue.length);
       const total = session.learningInitialCount;
@@ -1384,6 +1386,20 @@ export default function App() {
           <button
             type="button"
             role="menuitem"
+            onClick={() => switchView('analytics')}
+            className={`w-full flex items-center justify-between px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
+              view === 'analytics' || view === 'gaps'
+                ? 'bg-slate-100 text-slate-900'
+                : 'text-slate-700 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            <span>Analytics</span>
+            <span className="text-xs font-mono text-slate-400">Sentences &amp; Gaps</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
             onClick={() => switchView('summaries')}
             className={`w-full flex items-center justify-between px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
               view === 'summaries'
@@ -1479,19 +1495,6 @@ export default function App() {
             }`}
           >
             Credits
-          </button>
-
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => switchView('gaps')}
-            className={`w-full text-left px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
-              view === 'gaps'
-                ? 'bg-slate-100 text-slate-900'
-                : 'text-slate-700 hover:bg-slate-50 hover:text-slate-900'
-            }`}
-          >
-            Sentence Gaps
           </button>
 
           <div className="my-1.5 border-t border-slate-100" />
@@ -1785,6 +1788,7 @@ export default function App() {
       <>
         <DictionaryScreen
           headerLeft={renderHeadingBar()}
+          initialKanji={dictionaryInitialKanji}
           onNavigate={switchView}
         />
         {renderImportModal()}
@@ -1793,12 +1797,17 @@ export default function App() {
     );
   }
 
-  if (view === 'gaps') {
+  if (view === 'analytics' || view === 'gaps') {
     return (
       <>
-        <SentenceGapsScreen
+        <AnalyticsScreen
           headerLeft={renderHeadingBar()}
+          initialSubPage={view === 'gaps' ? 'gaps' : 'overview'}
           onNavigate={switchView}
+          onOpenKanjiInDictionary={(kanji) => {
+            setDictionaryInitialKanji(kanji);
+            switchView('dictionary');
+          }}
         />
         {renderImportModal()}
         {renderResetAllModal()}
@@ -1821,11 +1830,13 @@ export default function App() {
   return (
     <div className="h-screen w-screen overflow-hidden bg-slate-50 text-slate-900 flex flex-col justify-between p-4 sm:p-6 lg:p-8 xl:p-10">
       {/* Main 1080p Flashcard Canvas (shared layout for Review Mode and Learning Mode) */}
-      <main className="relative flex-1 w-full max-w-[1720px] mx-auto bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 lg:p-10 xl:p-12 grid grid-cols-[180px_minmax(0,1fr)_auto] lg:grid-cols-[220px_minmax(0,1fr)_minmax(220px,auto)] grid-rows-[minmax(0,1fr)] items-stretch gap-4 sm:gap-6 min-h-0">
+      <main className="relative flex-1 w-full max-w-[1720px] mx-auto bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 lg:p-10 xl:p-12 grid grid-cols-[180px_minmax(320px,1fr)_minmax(180px,auto)] lg:grid-cols-[220px_minmax(420px,1fr)_minmax(220px,auto)] grid-rows-[minmax(0,1fr)] items-stretch gap-4 sm:gap-6 min-h-0">
         {/* Left Zone: Heading Bar */}
         <header className="self-start z-20 flex flex-col items-start gap-2.5">
           {renderHeadingBar()}
-          {(view === 'review' || view === 'cram') && activeFlashcard && activeSentence && (
+          {(view === 'learning' || view === 'review' || view === 'cram') &&
+            activeFlashcard &&
+            activeSentence && (
             <button
               type="button"
               onClick={handleRotateSentence}
@@ -2274,7 +2285,7 @@ export default function App() {
               }
             }}
             aria-label="Japanese flashcard sentence. Click to reveal or hide answer."
-            className="justify-self-end self-stretch flex justify-end items-start min-h-0 cursor-pointer rounded-xl py-2 hover:bg-slate-50/70 transition-colors focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-slate-900"
+            className="justify-self-end self-stretch flex flex-row-reverse items-start max-w-[30vw] xl:max-w-[36vw] overflow-x-auto min-h-0 cursor-pointer rounded-xl py-2 hover:bg-slate-50/70 transition-colors focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-slate-900"
           >
             <AnimatePresence mode="wait">
               <motion.div
@@ -2283,7 +2294,7 @@ export default function App() {
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: 4 }}
                 transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
-                className="h-full max-h-full"
+                className="h-full max-h-full w-fit shrink-0"
               >
                 <VerticalSentence
                   segments={activeSentence.segments}
@@ -2308,6 +2319,8 @@ export default function App() {
         <footer className="w-full max-w-[1720px] mx-auto pt-4 sm:pt-5 shrink-0 flex items-center justify-center gap-4 sm:gap-6">
           <button
             type="button"
+            disabled={!isRevealed}
+            title={!isRevealed ? 'Reveal the answer first before grading' : undefined}
             onClick={() =>
               view === 'learning'
                 ? handleLearningAnswer('incorrect')
@@ -2315,13 +2328,15 @@ export default function App() {
                   ? handleCramAnswer('incorrect')
                   : handleReviewAnswer('incorrect')
             }
-            className="flex-1 sm:flex-initial sm:min-w-[220px] h-14 lg:h-16 px-8 rounded-xl border border-red-200 bg-red-50/80 hover:bg-red-100 active:scale-[0.99] text-red-700 text-base font-semibold transition-all flex items-center justify-center whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700"
+            className="flex-1 sm:flex-initial sm:min-w-[220px] h-14 lg:h-16 px-8 rounded-xl border border-red-200 bg-red-50/80 hover:bg-red-100 active:scale-[0.99] disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-red-50/80 disabled:active:scale-100 text-red-700 text-base font-semibold transition-all flex items-center justify-center whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700"
           >
             Incorrect
           </button>
 
           <button
             type="button"
+            disabled={!isRevealed}
+            title={!isRevealed ? 'Reveal the answer first before grading' : undefined}
             onClick={() =>
               view === 'learning'
                 ? handleLearningAnswer('correct')
@@ -2329,7 +2344,7 @@ export default function App() {
                   ? handleCramAnswer('correct')
                   : handleReviewAnswer('correct')
             }
-            className="flex-1 sm:flex-initial sm:min-w-[220px] h-14 lg:h-16 px-8 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white text-base font-semibold transition-all flex items-center justify-center whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
+            className="flex-1 sm:flex-initial sm:min-w-[220px] h-14 lg:h-16 px-8 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-emerald-600 disabled:active:scale-100 text-white text-base font-semibold transition-all flex items-center justify-center whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
           >
             Correct
           </button>

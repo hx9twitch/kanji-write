@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { motion } from 'motion/react';
-import { KANJIVG_STROKES, KanjiStrokeNumber } from '../data/kanjivgStrokes';
+import { getKanjiVGStrokeData, KanjiStrokeNumber } from '../utils/kanjivgStrokes';
 import { SentenceUnit } from '../types/flashcard';
 import { WK_KANJI } from '../utils/datasetBuilder';
 
@@ -21,7 +21,7 @@ const STROKE_DURATION = 0.55;
 const STROKE_STEP_DELAY = 0.5;
 
 function getStrokeData(kanji: string): { paths: string[]; nums: KanjiStrokeNumber[] } | null {
-  const exact = KANJIVG_STROKES[kanji];
+  const exact = getKanjiVGStrokeData(kanji);
   if (exact) {
     return { paths: exact.paths, nums: exact.nums };
   }
@@ -36,8 +36,10 @@ function getStrokeData(kanji: string): { paths: string[]; nums: KanjiStrokeNumbe
 
   const nums: KanjiStrokeNumber[] = paths.map((d, idx) => {
     const match = d.match(/^M\s*(-?\d+(?:\.\d+)?)[,\s]+(-?\d+(?:\.\d+)?)/);
-    const x = match ? Math.max(4, Math.min(98, Number(match[1]) - 3)) : 8;
-    const y = match ? Math.max(10, Math.min(104, Number(match[2]) - 2)) : 12 + idx * 10;
+    const rawX = match ? Number(match[1]) - 3 : 8 + Math.floor(idx / 9) * 14;
+    const rawY = match ? Number(match[2]) - 2 : 12 + (idx % 9) * 10;
+    const x = Math.max(4, Math.min(96, rawX));
+    const y = Math.max(10, Math.min(102, rawY));
     return { n: idx + 1, x, y };
   });
 

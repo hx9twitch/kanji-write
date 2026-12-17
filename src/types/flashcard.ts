@@ -93,6 +93,7 @@ export type AppView =
   | 'cram_select'
   | 'cram'
   | 'dictionary'
+  | 'analytics'
   | 'summaries'
   | 'instructions'
   | 'credits'

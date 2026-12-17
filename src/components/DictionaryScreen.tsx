@@ -23,6 +23,7 @@ import {
 
 interface DictionaryScreenProps {
   headerLeft: React.ReactNode;
+  initialKanji?: string | null;
   onNavigate: (view: AppView) => void;
 }
 
@@ -32,7 +33,7 @@ function formatWordLevels(word: DictionaryWordEntry): {
 } {
   const parts: string[] = [];
   if (word.wkLevel !== null) {
-    parts.push(`WK ${word.wkLevel}`);
+    parts.push(getLevelLabel(word.wkLevel));
   }
   if (word.bunproLevel !== null) {
     parts.push(`Bunpro N${word.bunproLevel}`);
@@ -170,13 +171,17 @@ function WordCard({ word, activeKanji, onSelectKanji }: WordCardProps) {
   );
 }
 
-export function DictionaryScreen({ headerLeft, onNavigate }: DictionaryScreenProps) {
+export function DictionaryScreen({
+  headerLeft,
+  initialKanji,
+  onNavigate,
+}: DictionaryScreenProps) {
   const sections = useMemo(() => getDictionarySections(), []);
   const stats = useMemo(() => getDictionaryStats(), []);
   const missingLevelWords = useMemo(() => getDictionaryMissingLevelWords(), []);
 
   const firstKanji = sections[0]?.kanjis[0]?.kanji ?? '一';
-  const [selectedKanji, setSelectedKanji] = useState<string>(firstKanji);
+  const [selectedKanji, setSelectedKanji] = useState<string>(initialKanji || firstKanji);
   const [searchQuery, setSearchQuery] = useState('');
   const [previousSearchQuery, setPreviousSearchQuery] = useState('');
   const [showMissingOnly, setShowMissingOnly] = useState(false);
@@ -187,6 +192,18 @@ export function DictionaryScreen({ headerLeft, onNavigate }: DictionaryScreenPro
   const sectionRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const kanjiBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const contentScrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!initialKanji) return;
+    setSelectedKanji(initialKanji);
+    setShowMissingOnly(false);
+    setSearchQuery('');
+    setPreviousSearchQuery('');
+    const btn = kanjiBtnRefs.current.get(initialKanji);
+    if (btn) {
+      btn.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }, [initialKanji]);
 
   const kanjiDetail = useMemo(
     () => getDictionaryKanjiDetail(selectedKanji),

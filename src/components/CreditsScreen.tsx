@@ -63,21 +63,20 @@ const CREDITS: CreditEntry[] = [
     ],
   },
   {
-    category: 'Media Example Sentences & Translations',
-    name: 'Nadeshiko',
+    category: 'JLPT Vocabulary & Example Sentences',
+    name: 'OpenJLPT',
     description:
-      'Provides contextual Japanese sentences, morphological token readings, and English translations from indexed Japanese media for vocabulary items not covered by Tatoeba.',
+      'Supplies JLPT N5–N1 vocabulary cross-references, kanji forms, and real-world Japanese example sentences with English translations to supplement Tatoeba coverage.',
     links: [
-      { label: 'nadeshiko.co', url: 'https://nadeshiko.co/' },
-      { label: 'Nadeshiko API Docs', url: 'https://nadeshiko.co/docs/api/index.html' },
+      { label: 'OpenJLPT on GitHub', url: 'https://github.com/evanclan/OpenJLPT' },
     ],
   },
   {
-    category: 'Additional Media Example Sentences',
-    name: 'ImmersionKit',
+    category: 'Wikipedia Sentence Excerpts',
+    name: 'Japanese Wikipedia',
     description:
-      'Supplies additional Japanese media example sentences, furigana annotations, and English translations to fill remaining vocabulary gaps.',
-    links: [{ label: 'immersionkit.com', url: 'https://www.immersionkit.com/' }],
+      'Provides real-world Japanese sentence excerpts for proper place-name vocabulary and overlapping kanji terms, annotated with furigana (word meaning shown without full-sentence translation).',
+    links: [{ label: 'ja.wikipedia.org', url: 'https://ja.wikipedia.org/' }],
   },
 ];
 

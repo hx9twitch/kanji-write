@@ -6,7 +6,7 @@ import tatoebaPoolRaw from '../data/tatoebaPool.json';
 import yojiTatoebaPoolRaw from '../data/yojiTatoebaPool.json';
 import nadeshikoPoolRaw from '../data/nadeshikoPool.json';
 import immersionKitPoolRaw from '../data/immersionKitPool.json';
-import { SAMPLE_CARDS } from '../data/sampleCards';
+import wikiPlacePoolRaw from '../data/wikiPlacePool.json';
 import {
   CardSentence,
   FlashcardData,
@@ -54,20 +54,8 @@ const NADESHIKO_POOL: Record<string, RawTatoebaTuple[]> =
   nadeshikoPoolRaw as unknown as Record<string, RawTatoebaTuple[]>;
 const IMMERSIONKIT_POOL: Record<string, RawTatoebaTuple[]> =
   immersionKitPoolRaw as unknown as Record<string, RawTatoebaTuple[]>;
-
-// Index curated natural Level 1 sentences by "kanji・reading" and by "targetWord"
-const CURATED_BY_ID = new Map<string, (typeof SAMPLE_CARDS)[number][]>();
-const CURATED_BY_WORD = new Map<string, (typeof SAMPLE_CARDS)[number]>();
-
-for (const card of SAMPLE_CARDS) {
-  const id = `${card.kanji}・${card.kanjiReading}`;
-  const list = CURATED_BY_ID.get(id) ?? [];
-  list.push(card);
-  CURATED_BY_ID.set(id, list);
-  if (!CURATED_BY_WORD.has(card.targetWord)) {
-    CURATED_BY_WORD.set(card.targetWord, card);
-  }
-}
+const WIKI_PLACE_POOL: Record<string, RawTatoebaTuple[]> =
+  wikiPlacePoolRaw as unknown as Record<string, RawTatoebaTuple[]>;
 
 export function katakanaToHiragana(input: string): string {
   return input.replace(/[\u30a1-\u30f6]/g, (ch) =>
@@ -923,6 +911,25 @@ function buildImmersionKitSentencesForVocab(vocab: WKBunproVocabEntry): CardSent
   });
 }
 
+function buildWikiPlaceSentencesForVocab(vocab: WKBunproVocabEntry): CardSentence[] {
+  const entries = WIKI_PLACE_POOL[vocab.w];
+  if (!entries || entries.length === 0) return [];
+
+  const gloss = cleanGlossForSentence(vocab.g);
+  return entries.map(([surface, trans, eng]) => {
+    const { plain, segments } = parseTatoebaTranscription(trans, surface, vocab.r);
+    return {
+      targetWord: surface,
+      targetReading: vocab.r,
+      gloss,
+      sentence: plain,
+      segments,
+      translation: highlightTargetInEnglish(eng, vocab.g),
+      attribution: 'Wikipedia',
+    };
+  });
+}
+
 interface CardBuilderAccumulator {
   id: string;
   displayTerm: string;
@@ -1111,6 +1118,8 @@ function buildCatalog(): {
     if (hasNonWkKanji) {
       const readingHira = katakanaToHiragana(vocab.r);
       const id = `${vocab.w}・${readingHira}`;
+      const extraLevel =
+        typeof vocab.wk === 'string' && vocab.wk.startsWith('extra_') ? vocab.wk : 'other';
       wkCardIds.add(id);
       const existing = wkAccById.get(id);
       if (!existing) {
@@ -1119,7 +1128,7 @@ function buildCatalog(): {
           displayTerm: vocab.w,
           displayReading: readingHira,
           isIrregular: true,
-          wkLevel: 'other',
+          wkLevel: extraLevel,
           vocabs: [vocab],
         });
       } else if (!existing.vocabs.some((v) => v.w === vocab.w)) {
@@ -1300,29 +1309,13 @@ function buildCatalog(): {
       }
     };
 
-    // 0. Curated sentences (sampleCards.ts) prioritized first for foundational cards
-    const curatedList = CURATED_BY_ID.get(acc.id);
-    if (curatedList && curatedList.length > 0) {
-      for (const c of curatedList) {
-        const matchingVocab = acc.vocabs.find((v) => v.w === c.targetWord);
-        addSentence({
-          targetWord: c.targetWord,
-          targetReading: c.targetReading,
-          gloss: cleanGlossForSentence(matchingVocab?.g ?? acc.vocabs[0]?.g ?? ''),
-          sentence: c.sentence,
-          segments: c.segments,
-          translation: c.translation,
-          attribution: 'Curated',
-        });
-      }
-    }
-
     // 1. Collect up to 5 non-AI sentences per source with balanced rendaku representation
     collectUpToForSource(buildTatoebaSentencesForVocab, 5);
     collectUpToForSource(buildNadeshikoSentencesForVocab, 5);
     collectUpToForSource(buildImmersionKitSentencesForVocab, 5);
+    collectUpToForSource(buildWikiPlaceSentencesForVocab, 5);
 
-    // 3. If fewer than 2 sentences exist for this item, fall back to curated / AI generated
+    // 2. If fewer than 2 sentences exist for this item, fall back to AI generated
     if (sentences.length < 2) {
       if (acc.vocabs.length >= 2) {
         const nonR = acc.vocabs.filter((v) => !rendakuKeys.has(vocabKey(v)));
@@ -1339,36 +1332,7 @@ function buildCatalog(): {
 
         for (const { v, isR } of orderedFallbackVocabs) {
           if (sentences.length >= 6) break;
-          const curated = CURATED_BY_WORD.get(v.w);
-          if (curated) {
-            addSentence(
-              {
-                targetWord: curated.targetWord,
-                targetReading: curated.targetReading,
-                gloss: cleanGlossForSentence(v.g),
-                sentence: curated.sentence,
-                segments: curated.segments,
-                translation: curated.translation,
-              },
-              isR
-            );
-          } else {
-            addSentence(buildFallbackSentences(v)[0], isR);
-          }
-        }
-      }
-
-      if (sentences.length < 2) {
-        const curatedList = CURATED_BY_ID.get(acc.id) ?? [];
-        for (const c of curatedList) {
-          addSentence({
-            targetWord: c.targetWord,
-            targetReading: c.targetReading,
-            gloss: cleanGlossForSentence(acc.vocabs[0]?.g ?? ''),
-            sentence: c.sentence,
-            segments: c.segments,
-            translation: c.translation,
-          });
+          addSentence(buildFallbackSentences(v)[0], isR);
         }
       }
 
@@ -1793,7 +1757,7 @@ export interface DictionaryWordEntry {
   r: string;
   g: string;
   pos: string;
-  wkLevel: number | null;
+  wkLevel: number | string | null;
   bunproLevel: number | null;
   kanjis: string[];
   kanjiReadings: { kanji: string; reading: string }[];
@@ -1854,8 +1818,11 @@ function buildDictionaryIndex(): DictionaryIndex {
   const levelOrderMap = new Map<string, number>();
   ALL_LEVELS.forEach((lvl, idx) => levelOrderMap.set(String(lvl), idx));
 
-  const getLevelRank = (wkLevel: number | null, bunproLevel: number | null): number => {
-    if (wkLevel !== null) return wkLevel; // 1..60
+  const getLevelRank = (wkLevel: number | string | null, bunproLevel: number | null): number => {
+    if (typeof wkLevel === 'number') return wkLevel; // 1..60
+    if (typeof wkLevel === 'string' && wkLevel.startsWith('extra_')) {
+      return 60 + (parseInt(wkLevel.slice(6), 10) || 60) / 100;
+    }
     if (bunproLevel !== null) return 100 + (6 - bunproLevel); // 101 (N5) .. 105 (N1)
     return 999; // NOT FOUND
   };
@@ -1882,12 +1849,19 @@ function buildDictionaryIndex(): DictionaryIndex {
   for (const v of allRawVocabs) {
     const r = katakanaToHiragana(v.r);
     const key = `${v.w}・${r}`;
-    const wkLvl = typeof v.wk === 'number' && v.wk >= 1 && v.wk <= 60 ? v.wk : null;
+    const wkLvl: number | string | null =
+      typeof v.wk === 'number' && v.wk >= 1 && v.wk <= 60
+        ? v.wk
+        : typeof v.wk === 'string' && v.wk.startsWith('extra_')
+          ? v.wk
+          : null;
     const bpLvl = typeof v.bv === 'number' && v.bv >= 1 && v.bv <= 5 ? v.bv : null;
 
     const existing = wordMap.get(key);
     if (existing) {
-      if (wkLvl !== null && (existing.wkLevel === null || wkLvl < existing.wkLevel)) {
+      if (typeof wkLvl === 'number' && (typeof existing.wkLevel !== 'number' || wkLvl < existing.wkLevel)) {
+        existing.wkLevel = wkLvl;
+      } else if (wkLvl !== null && existing.wkLevel === null) {
         existing.wkLevel = wkLvl;
       }
       if (bpLvl !== null && (existing.bunproLevel === null || bpLvl > existing.bunproLevel)) {
@@ -2133,14 +2107,20 @@ export function getDictionaryWordExamples(word: string, reading: string): Dictio
   const out: DictionaryExampleSentence[] = [];
   const seen = new Set<string>();
 
-  const tatoeba = TATOEBA_POOL[word] ?? [];
-  for (const [surface, trans, eng] of tatoeba) {
-    const { plain } = parseTatoebaTranscription(trans, surface, reading);
-    if (!seen.has(plain)) {
-      seen.add(plain);
-      out.push({ sentence: plain, translation: eng, attribution: 'Tatoeba' });
+  const sources: { list: RawTatoebaTuple[]; attr: string }[] = [
+    { list: TATOEBA_POOL[word] ?? [], attr: 'Tatoeba' },
+    { list: WIKI_PLACE_POOL[word] ?? [], attr: 'Wikipedia' },
+  ];
+
+  for (const { list, attr } of sources) {
+    for (const [surface, trans, eng] of list) {
+      const { plain } = parseTatoebaTranscription(trans, surface, reading);
+      if (!seen.has(plain)) {
+        seen.add(plain);
+        out.push({ sentence: plain, translation: eng, attribution: attr });
+      }
+      if (out.length >= 2) return out;
     }
-    if (out.length >= 2) break;
   }
   return out;
 }
@@ -2238,4 +2218,625 @@ export function searchDictionary(rawQuery: string): {
     words: matchedWords.slice(0, 250),
   };
 }
+
+export interface ExclusiveWordKanjiAnalyticsItem {
+  word: DictionaryWordEntry;
+  kanjis: string[];
+  kind: 'single' | 'pair';
+}
+
+export interface SharedWordUniqueKanjiAnalyticsItem {
+  kanji: string;
+  word: DictionaryWordEntry;
+  otherKanjis: { kanji: string; totalWords: number }[];
+}
+
+export interface KanjiAnalyticsData {
+  exclusiveSinglesAndPairs: ExclusiveWordKanjiAnalyticsItem[];
+  uniqueKanjiWithSharedOthers: SharedWordUniqueKanjiAnalyticsItem[];
+  totalDistinctKanji: number;
+  totalDistinctWords: number;
+}
+
+let cachedAnalytics: KanjiAnalyticsData | null = null;
+
+export function getKanjiAnalytics(): KanjiAnalyticsData {
+  if (cachedAnalytics) return cachedAnalytics;
+
+  const idx = buildDictionaryIndex();
+  const primaryWordBySurface = new Map<string, DictionaryWordEntry>();
+  const wordsSetByKanji = new Map<string, Set<string>>();
+
+  for (const entry of idx.allWords) {
+    if (!primaryWordBySurface.has(entry.w)) {
+      primaryWordBySurface.set(entry.w, entry);
+    }
+    for (const ch of entry.kanjis) {
+      let set = wordsSetByKanji.get(ch);
+      if (!set) {
+        set = new Set<string>();
+        wordsSetByKanji.set(ch, set);
+      }
+      set.add(entry.w);
+    }
+  }
+
+  const exclusiveSinglesAndPairs: ExclusiveWordKanjiAnalyticsItem[] = [];
+  const uniqueKanjiWithSharedOthers: SharedWordUniqueKanjiAnalyticsItem[] = [];
+  const seenExclusiveSurface = new Set<string>();
+
+  for (const [kanji, wordSet] of wordsSetByKanji.entries()) {
+    if (wordSet.size !== 1) continue;
+    const surface = Array.from(wordSet)[0];
+    const word = primaryWordBySurface.get(surface);
+    if (!word || word.kanjis.length === 0) continue;
+
+    const allKanjisExclusive = word.kanjis.every(
+      (ch) => (wordsSetByKanji.get(ch)?.size ?? 0) === 1
+    );
+
+    if (allKanjisExclusive) {
+      if (!seenExclusiveSurface.has(surface)) {
+        seenExclusiveSurface.add(surface);
+        exclusiveSinglesAndPairs.push({
+          word,
+          kanjis: word.kanjis,
+          kind: word.kanjis.length === 1 ? 'single' : 'pair',
+        });
+      }
+    } else {
+      const otherKanjis = word.kanjis
+        .filter((ch) => ch !== kanji)
+        .map((ch) => ({
+          kanji: ch,
+          totalWords: wordsSetByKanji.get(ch)?.size ?? 0,
+        }));
+      uniqueKanjiWithSharedOthers.push({
+        kanji,
+        word,
+        otherKanjis,
+      });
+    }
+  }
+
+  cachedAnalytics = {
+    exclusiveSinglesAndPairs,
+    uniqueKanjiWithSharedOthers,
+    totalDistinctKanji: wordsSetByKanji.size,
+    totalDistinctWords: primaryWordBySurface.size,
+  };
+  return cachedAnalytics;
+}
+
+export interface SentenceSourceSummary {
+  attribution: string;
+  assignments: number;
+  uniqueSentences: number;
+  cardsCovered: number;
+}
+
+export interface SentenceTierSummary {
+  key: string;
+  label: string;
+  cardCount: number;
+  cardsWithReal: number;
+  cardsWithTwoPlusReal: number;
+  zeroRealCount: number;
+  realAssignments: number;
+  tatoebaCount: number;
+  wikiCount: number;
+  curatedCount: number;
+  aiCount: number;
+  sharedSlotCount: number;
+}
+
+export interface SharedSentenceCardRef {
+  id: string;
+  displayTerm: string;
+  displayReading: string;
+  wkLevel: number | string;
+  levelLabel: string;
+  targetWord: string;
+  gloss: string;
+}
+
+export interface SharedSentenceFact {
+  sentence: string;
+  attribution: string;
+  english: string;
+  hasFullTranslation: boolean;
+  targetWords: string[];
+  embeddedKanjiCardCount: number;
+  cardRefs: SharedSentenceCardRef[];
+}
+
+export interface OverlapBucketSummary {
+  key: string;
+  label: string;
+  uniqueSentences: number;
+  assignments: number;
+}
+
+export interface SentenceAnalyticsData {
+  totalCards: number;
+  yojiCardCount: number;
+  cardsWithReal: number;
+  cardsWithTwoPlusReal: number;
+  cardsWithZeroReal: number;
+  cardsUnderTarget: number;
+  totalAssignments: number;
+  totalRealAssignments: number;
+  totalAiAssignments: number;
+  uniqueSentences: number;
+  uniqueRealSentences: number;
+  uniqueAiSentences: number;
+  realReuseMultiplier: number;
+  avgSentencesPerCard: number;
+  avgRealPerCard: number;
+  sourceBreakdown: SentenceSourceSummary[];
+  poolStats: {
+    tatoebaVocabKeys: number;
+    tatoebaTotalEntries: number;
+    wikiVocabKeys: number;
+    wikiTotalEntries: number;
+    bothPoolsVocabKeys: number;
+    multiCardVocabWords: number;
+    avgCardsPerMultiCardVocab: number;
+  };
+  cardSourceMix: {
+    tatoebaOnly: number;
+    wikipediaOnly: number;
+    curatedOnly: number;
+    mixedReal: number;
+    aiOnly: number;
+  };
+  matchingFacts: {
+    kanaFallbackAssignments: number;
+    cardsHelpedByKanaFallback: number;
+    totalEmbeddedKanjiUnits: number;
+    avgEmbeddedKanjiPerRealSentence: number;
+    realSentencesWithMultiKanjiUnits: number;
+    untranslatedWikiUnique: number;
+  };
+  overlapDistribution: OverlapBucketSummary[];
+  sharedSentences: SharedSentenceFact[];
+  tierBreakdown: SentenceTierSummary[];
+}
+
+let cachedSentenceAnalytics: SentenceAnalyticsData | null = null;
+
+function getTierInfo(level: number | string): { key: string; label: string } {
+  if (level === 'yoji') return { key: 'yoji', label: '四字熟語 (Yoji)' };
+  if (level === 'other') return { key: 'other', label: 'Other Common' };
+  if (typeof level === 'string' && level.startsWith('extra_')) {
+    return { key: 'wk_extra', label: 'WK Extra 10–60' };
+  }
+  if (typeof level === 'string' && /^n[1-5]$/.test(level)) {
+    return { key: 'bunpro', label: 'Bunpro N5–N1' };
+  }
+  if (typeof level === 'number') {
+    if (level <= 10) return { key: 'wk_1_10', label: 'WK 1–10' };
+    if (level <= 20) return { key: 'wk_11_20', label: 'WK 11–20' };
+    if (level <= 30) return { key: 'wk_21_30', label: 'WK 21–30' };
+    return { key: 'wk_31_60', label: 'WK 31–60' };
+  }
+  return { key: 'other', label: 'Other Common' };
+}
+
+export function getSentenceAnalytics(): SentenceAnalyticsData {
+  if (cachedSentenceAnalytics) return cachedSentenceAnalytics;
+
+  const idx = buildDictionaryIndex();
+  const cards: FlashcardData[] = [];
+  for (const lvl of ALL_LEVELS) {
+    for (const card of getFlashcardsByLevel(lvl)) {
+      cards.push(card);
+    }
+  }
+
+  let cardsWithReal = 0;
+  let cardsWithTwoPlusReal = 0;
+  let cardsWithZeroReal = 0;
+  let cardsUnderTarget = 0;
+  let totalAssignments = 0;
+  let totalRealAssignments = 0;
+  let totalAiAssignments = 0;
+  let kanaFallbackAssignments = 0;
+  let cardsHelpedByKanaFallback = 0;
+
+  const cardSourceMix = {
+    tatoebaOnly: 0,
+    wikipediaOnly: 0,
+    curatedOnly: 0,
+    mixedReal: 0,
+    aiOnly: 0,
+  };
+
+  const uniqueAllSentenceSet = new Set<string>();
+  const uniqueAiSentenceSet = new Set<string>();
+
+  const sourceStatsMap = new Map<
+    string,
+    { assignments: number; unique: Set<string>; cards: Set<string> }
+  >();
+  const ensureSource = (attr: string) => {
+    let entry = sourceStatsMap.get(attr);
+    if (!entry) {
+      entry = { assignments: 0, unique: new Set(), cards: new Set() };
+      sourceStatsMap.set(attr, entry);
+    }
+    return entry;
+  };
+
+  interface UniqueRealTracker {
+    sentence: string;
+    attribution: string;
+    english: string;
+    hasFullTranslation: boolean;
+    targetWords: Set<string>;
+    embeddedKanjiCards: Set<string>;
+    cardRefs: SharedSentenceCardRef[];
+    seenCardIds: Set<string>;
+  }
+
+  const realBySentence = new Map<string, UniqueRealTracker>();
+
+  const TIER_ORDER = [
+    { key: 'wk_1_10', label: 'WK 1–10' },
+    { key: 'wk_11_20', label: 'WK 11–20' },
+    { key: 'wk_21_30', label: 'WK 21–30' },
+    { key: 'wk_31_60', label: 'WK 31–60' },
+    { key: 'wk_extra', label: 'WK Extra 10–60' },
+    { key: 'bunpro', label: 'Bunpro N5–N1' },
+    { key: 'other', label: 'Other Common' },
+  ];
+
+  const tierMap = new Map<string, SentenceTierSummary>();
+  for (const t of TIER_ORDER) {
+    tierMap.set(t.key, {
+      key: t.key,
+      label: t.label,
+      cardCount: 0,
+      cardsWithReal: 0,
+      cardsWithTwoPlusReal: 0,
+      zeroRealCount: 0,
+      realAssignments: 0,
+      tatoebaCount: 0,
+      wikiCount: 0,
+      curatedCount: 0,
+      aiCount: 0,
+      sharedSlotCount: 0,
+    });
+  }
+
+  const collectCardSentence = (card: FlashcardData, isMainCatalog: boolean) => {
+    const tierInfo = getTierInfo(card.wkLevel);
+    const tier = tierMap.get(tierInfo.key);
+    if (tier) tier.cardCount++;
+
+    let realCount = 0;
+    let tatoebaCount = 0;
+    let nadeshikoCount = 0;
+    let immersionKitCount = 0;
+    let wikiCount = 0;
+    let curatedCount = 0;
+    let aiCount = 0;
+    let cardHasKanaFallback = false;
+    const cardHasKanji = EXACT_KANJI_REGEX.test(card.displayTerm);
+
+    for (const s of card.sentences) {
+      const attr = s.attribution ?? 'AI Generated';
+      const isReal = attr !== 'AI Generated';
+      if (isMainCatalog) {
+        totalAssignments++;
+        uniqueAllSentenceSet.add(s.sentence);
+      }
+
+      const srcEntry = ensureSource(attr);
+      if (isMainCatalog) {
+        srcEntry.assignments++;
+        srcEntry.unique.add(s.sentence);
+        srcEntry.cards.add(card.id);
+      }
+
+      if (isReal) {
+        realCount++;
+        if (isMainCatalog) totalRealAssignments++;
+        if (attr === 'Tatoeba') tatoebaCount++;
+        else if (attr === 'Nadeshiko') nadeshikoCount++;
+        else if (attr === 'ImmersionKit') immersionKitCount++;
+        else if (attr === 'Wikipedia') wikiCount++;
+        else if (attr === 'Curated') curatedCount++;
+
+        if (isMainCatalog && cardHasKanji && s.targetWord && !EXACT_KANJI_REGEX.test(s.targetWord)) {
+          kanaFallbackAssignments++;
+          cardHasKanaFallback = true;
+        }
+
+        if (isMainCatalog) {
+          let tracker = realBySentence.get(s.sentence);
+          if (!tracker) {
+            const embeddedKanjiCards = new Set<string>();
+            for (const seg of s.segments) {
+              for (const unit of seg.units ?? []) {
+                if (unit.isKanji && unit.cardId) {
+                  embeddedKanjiCards.add(unit.cardId);
+                }
+              }
+            }
+            const englishPlain = s.translation.map((t) => t.text).join('').trim();
+            const hasFullTranslation =
+              s.translation.length > 0 &&
+              s.translation.some((seg) => !seg.isTarget && seg.text.trim().length > 0);
+
+            tracker = {
+              sentence: s.sentence,
+              attribution: attr,
+              english: englishPlain,
+              hasFullTranslation,
+              targetWords: new Set<string>(),
+              embeddedKanjiCards,
+              cardRefs: [],
+              seenCardIds: new Set<string>(),
+            };
+            realBySentence.set(s.sentence, tracker);
+          }
+          if (s.targetWord) tracker.targetWords.add(s.targetWord);
+          if (!tracker.seenCardIds.has(card.id)) {
+            tracker.seenCardIds.add(card.id);
+            tracker.cardRefs.push({
+              id: card.id,
+              displayTerm: card.displayTerm,
+              displayReading: card.displayReading,
+              wkLevel: card.wkLevel,
+              levelLabel: getLevelLabel(card.wkLevel),
+              targetWord: s.targetWord,
+              gloss: s.gloss,
+            });
+          }
+        }
+      } else {
+        aiCount++;
+        if (isMainCatalog) {
+          totalAiAssignments++;
+          uniqueAiSentenceSet.add(s.sentence);
+        }
+      }
+    }
+
+    if (tier) {
+      if (realCount > 0) tier.cardsWithReal++;
+      else tier.zeroRealCount++;
+      if (realCount >= 2) tier.cardsWithTwoPlusReal++;
+      tier.realAssignments += realCount;
+      tier.tatoebaCount += tatoebaCount;
+      tier.wikiCount += wikiCount;
+      tier.curatedCount += curatedCount;
+      tier.aiCount += aiCount;
+    }
+
+    if (!isMainCatalog) return;
+
+    if (cardHasKanaFallback) cardsHelpedByKanaFallback++;
+    if (realCount > 0) cardsWithReal++;
+    else cardsWithZeroReal++;
+    if (realCount >= 2) cardsWithTwoPlusReal++;
+    if (realCount < 5) {
+      cardsUnderTarget++;
+    }
+
+    const activeSources = [
+      tatoebaCount > 0,
+      wikiCount > 0,
+      curatedCount > 0,
+      nadeshikoCount > 0,
+      immersionKitCount > 0,
+    ].filter(Boolean).length;
+
+    if (realCount === 0) {
+      cardSourceMix.aiOnly++;
+    } else if (activeSources >= 2) {
+      cardSourceMix.mixedReal++;
+    } else if (tatoebaCount > 0) {
+      cardSourceMix.tatoebaOnly++;
+    } else if (wikiCount > 0) {
+      cardSourceMix.wikipediaOnly++;
+    } else if (curatedCount > 0) {
+      cardSourceMix.curatedOnly++;
+    } else {
+      cardSourceMix.mixedReal++;
+    }
+  };
+
+  for (const card of cards) {
+    collectCardSentence(card, true);
+  }
+
+  // Count shared slot frequency per curriculum tier after realBySentence is fully populated
+  for (const card of cards) {
+    const tierInfo = getTierInfo(card.wkLevel);
+    const tier = tierMap.get(tierInfo.key);
+    if (!tier) continue;
+    for (const s of card.sentences) {
+      if ((s.attribution ?? 'AI Generated') === 'AI Generated') continue;
+      const tracker = realBySentence.get(s.sentence);
+      if (tracker && tracker.cardRefs.length >= 2) {
+        tier.sharedSlotCount++;
+      }
+    }
+  }
+
+  // Also summarize Yojijukugo separately as an extra tier row
+  const yojiTier: SentenceTierSummary = {
+    key: 'yoji',
+    label: '四字熟語 (Yoji)',
+    cardCount: 0,
+    cardsWithReal: 0,
+    cardsWithTwoPlusReal: 0,
+    zeroRealCount: 0,
+    realAssignments: 0,
+    tatoebaCount: 0,
+    wikiCount: 0,
+    curatedCount: 0,
+    aiCount: 0,
+    sharedSlotCount: 0,
+  };
+  tierMap.set('yoji', yojiTier);
+  for (const yCard of YOJI_CARDS) {
+    collectCardSentence(yCard, false);
+  }
+
+  // Overlap distribution & shared sentences explorer
+  const buckets = {
+    b1: { key: '1', label: '1 card (exclusive)', uniqueSentences: 0, assignments: 0 },
+    b2: { key: '2', label: '2 cards', uniqueSentences: 0, assignments: 0 },
+    b3: { key: '3', label: '3 cards', uniqueSentences: 0, assignments: 0 },
+    b4_5: { key: '4-5', label: '4–5 cards', uniqueSentences: 0, assignments: 0 },
+    b6: { key: '6+', label: '6+ cards', uniqueSentences: 0, assignments: 0 },
+  };
+
+  let totalEmbeddedKanjiUnits = 0;
+  let realSentencesWithMultiKanjiUnits = 0;
+  let untranslatedWikiUnique = 0;
+  const sharedSentences: SharedSentenceFact[] = [];
+
+  for (const tracker of realBySentence.values()) {
+    const count = tracker.cardRefs.length;
+    totalEmbeddedKanjiUnits += tracker.embeddedKanjiCards.size;
+    if (tracker.embeddedKanjiCards.size >= 2) {
+      realSentencesWithMultiKanjiUnits++;
+    }
+    if (tracker.attribution === 'Wikipedia' && !tracker.hasFullTranslation) {
+      untranslatedWikiUnique++;
+    }
+
+    if (count === 1) {
+      buckets.b1.uniqueSentences++;
+      buckets.b1.assignments += count;
+    } else if (count === 2) {
+      buckets.b2.uniqueSentences++;
+      buckets.b2.assignments += count;
+    } else if (count === 3) {
+      buckets.b3.uniqueSentences++;
+      buckets.b3.assignments += count;
+    } else if (count <= 5) {
+      buckets.b4_5.uniqueSentences++;
+      buckets.b4_5.assignments += count;
+    } else {
+      buckets.b6.uniqueSentences++;
+      buckets.b6.assignments += count;
+    }
+
+    if (count >= 2) {
+      sharedSentences.push({
+        sentence: tracker.sentence,
+        attribution: tracker.attribution,
+        english: tracker.english,
+        hasFullTranslation: tracker.hasFullTranslation,
+        targetWords: Array.from(tracker.targetWords),
+        embeddedKanjiCardCount: tracker.embeddedKanjiCards.size,
+        cardRefs: tracker.cardRefs,
+      });
+    }
+  }
+
+  sharedSentences.sort(
+    (a, b) =>
+      b.cardRefs.length - a.cardRefs.length ||
+      b.embeddedKanjiCardCount - a.embeddedKanjiCardCount ||
+      a.sentence.localeCompare(b.sentence, 'ja')
+  );
+
+  // Pool overlap stats
+  const tatoebaKeys = Object.keys(TATOEBA_POOL);
+  const wikiKeys = Object.keys(WIKI_PLACE_POOL);
+  const wikiKeySet = new Set(wikiKeys);
+
+  let tatoebaTotalEntries = 0;
+  let bothPoolsVocabKeys = 0;
+  for (const key of tatoebaKeys) {
+    tatoebaTotalEntries += (TATOEBA_POOL[key] ?? []).length;
+    if (wikiKeySet.has(key)) bothPoolsVocabKeys++;
+  }
+  let wikiTotalEntries = 0;
+  for (const key of wikiKeys) {
+    wikiTotalEntries += (WIKI_PLACE_POOL[key] ?? []).length;
+  }
+
+  let multiCardVocabWords = 0;
+  let multiCardVocabCardLinks = 0;
+  for (const word of idx.allWords) {
+    const distinctCardIds = new Set<string>();
+    for (const kr of word.kanjiReadings) {
+      if (kr.kanji && kr.reading) {
+        distinctCardIds.add(`${kr.kanji}・${kr.reading}`);
+      }
+    }
+    if (distinctCardIds.size >= 2) {
+      multiCardVocabWords++;
+      multiCardVocabCardLinks += distinctCardIds.size;
+    }
+  }
+
+  const SOURCE_ORDER = ['Tatoeba', 'Wikipedia', 'Curated', 'Nadeshiko', 'ImmersionKit', 'AI Generated'];
+  const sourceBreakdown: SentenceSourceSummary[] = SOURCE_ORDER.filter((attr) =>
+    sourceStatsMap.has(attr)
+  ).map((attr) => {
+    const entry = sourceStatsMap.get(attr)!;
+    return {
+      attribution: attr,
+      assignments: entry.assignments,
+      uniqueSentences: entry.unique.size,
+      cardsCovered: entry.cards.size,
+    };
+  });
+
+  const uniqueRealCount = realBySentence.size;
+
+  cachedSentenceAnalytics = {
+    totalCards: cards.length,
+    yojiCardCount: YOJI_CARDS.length,
+    cardsWithReal,
+    cardsWithTwoPlusReal,
+    cardsWithZeroReal,
+    cardsUnderTarget,
+    totalAssignments,
+    totalRealAssignments,
+    totalAiAssignments,
+    uniqueSentences: uniqueAllSentenceSet.size,
+    uniqueRealSentences: uniqueRealCount,
+    uniqueAiSentences: uniqueAiSentenceSet.size,
+    realReuseMultiplier: uniqueRealCount > 0 ? totalRealAssignments / uniqueRealCount : 1,
+    avgSentencesPerCard: cards.length > 0 ? totalAssignments / cards.length : 0,
+    avgRealPerCard: cards.length > 0 ? totalRealAssignments / cards.length : 0,
+    sourceBreakdown,
+    poolStats: {
+      tatoebaVocabKeys: tatoebaKeys.length,
+      tatoebaTotalEntries,
+      wikiVocabKeys: wikiKeys.length,
+      wikiTotalEntries,
+      bothPoolsVocabKeys,
+      multiCardVocabWords,
+      avgCardsPerMultiCardVocab:
+        multiCardVocabWords > 0 ? multiCardVocabCardLinks / multiCardVocabWords : 0,
+    },
+    cardSourceMix,
+    matchingFacts: {
+      kanaFallbackAssignments,
+      cardsHelpedByKanaFallback,
+      totalEmbeddedKanjiUnits,
+      avgEmbeddedKanjiPerRealSentence:
+        uniqueRealCount > 0 ? totalEmbeddedKanjiUnits / uniqueRealCount : 0,
+      realSentencesWithMultiKanjiUnits,
+      untranslatedWikiUnique,
+    },
+    overlapDistribution: [buckets.b1, buckets.b2, buckets.b3, buckets.b4_5, buckets.b6],
+    sharedSentences,
+    tierBreakdown: [...TIER_ORDER.map((t) => tierMap.get(t.key)!), yojiTier],
+  };
+
+  return cachedSentenceAnalytics;
+}
+
+
 

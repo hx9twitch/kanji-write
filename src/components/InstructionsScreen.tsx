@@ -214,7 +214,7 @@ export function InstructionsScreen({ headerLeft, onNavigate }: InstructionsScree
                   <span className="font-mono text-xs text-slate-700">Space / Enter / Click sentence</span>
                 </div>
                 <div className="p-4 rounded-xl border border-slate-200 flex items-center justify-between gap-4">
-                  <span>Grade card</span>
+                  <span>Grade card (after reveal)</span>
                   <span className="font-mono text-xs text-slate-700">1 / ← (Incorrect) · 2 / → (Correct)</span>
                 </div>
                 <div className="p-4 rounded-xl border border-slate-200 flex items-center justify-between gap-4">
