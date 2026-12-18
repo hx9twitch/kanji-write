@@ -1,5 +1,9 @@
 import { FlashcardData, SRSCardState, SRSStage, SessionSummary } from '../types/flashcard';
-import { getFlashcardById } from './datasetBuilder';
+import {
+  getCanonicalSrsId,
+  getFlashcardById,
+  migrateSrsMapToCanonical,
+} from './datasetBuilder';
 import { isCardDueForReview, selectNextReviewCardId } from './srs';
 
 export interface SavePreferences {
@@ -101,8 +105,7 @@ export function parseAndHydrateSaveData(rawJson: string): HydratedSaveState {
       ? (record.cardsById as Record<string, FlashcardData>)
       : {};
 
-  const srsById: Record<string, SRSCardState> = {};
-  const cardsById: Record<string, FlashcardData> = {};
+  const rawNormalizedSrs: Record<string, SRSCardState> = {};
 
   for (const [key, val] of Object.entries(rawSrs)) {
     if (!val || typeof val !== 'object' || Array.isArray(val)) continue;
@@ -110,13 +113,6 @@ export function parseAndHydrateSaveData(rawJson: string): HydratedSaveState {
     const id = typeof item.id === 'string' && item.id ? item.id : key;
     const stage = normalizeStage(item.stage);
     if (!stage) continue;
-
-    const card = getFlashcardById(id) ?? rawCardsById[id];
-    if (!card) continue;
-    const canonicalId = card.id;
-
-    // If a legacy folded/decomposed ID aliases an existing canonical card that already has SRS state, keep the canonical entry.
-    if (canonicalId !== id && srsById[canonicalId]) continue;
 
     const nextReviewAt =
       typeof item.nextReviewAt === 'number' && Number.isFinite(item.nextReviewAt)
@@ -138,18 +134,35 @@ export function parseAndHydrateSaveData(rawJson: string): HydratedSaveState {
       typeof item.incorrectCount === 'number' && Number.isFinite(item.incorrectCount)
         ? Math.max(0, Math.floor(item.incorrectCount))
         : 0;
+    const unlockedReadings = Array.isArray(item.unlockedReadings)
+      ? item.unlockedReadings.filter((r): r is string => typeof r === 'string' && r.length > 0)
+      : undefined;
+    const pausedReadings = Array.isArray(item.pausedReadings)
+      ? item.pausedReadings.filter((r): r is string => typeof r === 'string' && r.length > 0)
+      : undefined;
+    const focusedReading =
+      typeof item.focusedReading === 'string' && item.focusedReading.length > 0
+        ? item.focusedReading
+        : null;
+    const focusUntilStage = normalizeStage(item.focusUntilStage);
 
-    cardsById[canonicalId] = card;
-    srsById[canonicalId] = {
-      id: canonicalId,
+    rawNormalizedSrs[id] = {
+      id,
       stage,
       completedAt,
       nextReviewAt,
       lastReviewedAt,
       correctCount,
       incorrectCount,
+      unlockedReadings,
+      pausedReadings,
+      focusedReading,
+      focusUntilStage,
     };
   }
+
+  const now = Date.now();
+  const { srsById, cardsById } = migrateSrsMapToCanonical(rawNormalizedSrs, rawCardsById, now);
 
   const learningQueue: FlashcardData[] = [];
   const seenLearningIds = new Set<string>();
@@ -179,9 +192,8 @@ export function parseAndHydrateSaveData(rawJson: string): HydratedSaveState {
       ? Math.max(learningQueue.length, Math.floor(record.learningInitialCount))
       : learningQueue.length;
 
-  const now = Date.now();
   const rawActiveId = typeof record.activeReviewId === 'string' ? record.activeReviewId : null;
-  const resolvedActiveId = rawActiveId ? getFlashcardById(rawActiveId)?.id ?? rawActiveId : null;
+  const resolvedActiveId = rawActiveId ? getCanonicalSrsId(rawActiveId) : null;
   const activeReviewId =
     resolvedActiveId && srsById[resolvedActiveId] && isCardDueForReview(srsById[resolvedActiveId], now)
       ? resolvedActiveId

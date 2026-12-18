@@ -30,8 +30,11 @@ import {
 } from './utils/srs';
 import {
   ensureSegmentUnits,
+  getCanonicalSrsId,
   getFlashcardById,
+  migrateSrsMapToCanonical,
   pickRandomSentence,
+  resolveReviewCard,
 } from './utils/datasetBuilder';
 import { VerticalSentence } from './components/VerticalSentence';
 import { AnimatedKanjiWord } from './components/AnimatedKanjiWord';
@@ -210,23 +213,12 @@ function hydrateSessionFromDb(
   preferences: SavePreferences;
   initialView: AppView;
 } {
-  const rawSrsById = raw.srsById ?? {};
-  const srsById: Record<string, SRSCardState> = {};
-  const cardsById: Record<string, FlashcardData> = {};
-
-  for (const [id, entry] of Object.entries(rawSrsById)) {
-    if (!entry) continue;
-    const card = getFlashcardById(id) ?? extraCardsById[id];
-    if (!card) continue;
-    const canonicalId = card.id;
-    if (canonicalId !== id && srsById[canonicalId]) continue;
-    cardsById[canonicalId] = card;
-    srsById[canonicalId] = {
-      ...entry,
-      id: canonicalId,
-      completedAt: entry.completedAt ?? entry.lastReviewedAt ?? null,
-    };
-  }
+  const now = Date.now();
+  const { srsById, cardsById } = migrateSrsMapToCanonical(
+    raw.srsById ?? {},
+    extraCardsById,
+    now
+  );
 
   const resolveList = (ids: string[] | undefined): FlashcardData[] => {
     if (!Array.isArray(ids)) return [];
@@ -246,10 +238,9 @@ function hydrateSessionFromDb(
   const cramQueue = resolveList(raw.cramQueueIds);
   const cramSourceCards = resolveList(raw.cramSourceIds);
   const summaries = Array.isArray(raw.summaries) ? raw.summaries : [];
-  const now = Date.now();
 
   const resolvedActiveId = raw.activeReviewId
-    ? getFlashcardById(raw.activeReviewId)?.id ?? raw.activeReviewId
+    ? getCanonicalSrsId(raw.activeReviewId)
     : null;
   const activeValid =
     resolvedActiveId &&
@@ -461,7 +452,7 @@ export default function App() {
     () =>
       Object.values(session.srsById)
         .filter((s) => s.stage !== 'mastered')
-        .map((s) => session.cardsById[s.id])
+        .map((s) => session.cardsById[s.id] ?? resolveReviewCard(s.id, s, session.cardsById))
         .filter((c): c is FlashcardData => Boolean(c)),
     [session.srsById, session.cardsById]
   );
@@ -533,6 +524,18 @@ export default function App() {
       for (const c of dueReviewCards) {
         if (c.id !== activeFlashcard.id) {
           set.add(c.id);
+          const srs = session.srsById[c.id];
+          if (!c.isIrregular && srs?.unlockedReadings && srs.unlockedReadings.length > 0) {
+            for (const reading of srs.unlockedReadings) {
+              set.add(`${c.displayTerm}・${reading}`);
+            }
+          } else if (
+            !c.isIrregular &&
+            Array.from(c.displayTerm).length === 1 &&
+            c.displayReading
+          ) {
+            set.add(`${c.displayTerm}・${c.displayReading}`);
+          }
         }
       }
     } else if (view === 'cram') {
@@ -543,7 +546,7 @@ export default function App() {
       }
     }
     return set;
-  }, [view, activeFlashcard, dueReviewCards, session.cramQueue]);
+  }, [view, activeFlashcard, dueReviewCards, session.srsById, session.cramQueue]);
 
   const targetUnits = useMemo(() => {
     if (!activeSentence) return [];
@@ -643,13 +646,23 @@ export default function App() {
           };
         }
 
+        const canonicalId = getCanonicalSrsId(current);
+        const unlockedReading = current.isIrregular ? undefined : current.displayReading;
+        const nextSrs = graduateFromLearningToQueue(
+          canonicalId,
+          answerTime,
+          prev.srsById[canonicalId],
+          unlockedReading
+        );
+        const resolvedCard =
+          resolveReviewCard(canonicalId, nextSrs, prev.cardsById) ?? current;
         const nextCardsById = {
           ...prev.cardsById,
-          [current.id]: current,
+          [canonicalId]: resolvedCard,
         };
         const nextSrsById = {
           ...prev.srsById,
-          [current.id]: graduateFromLearningToQueue(current.id, answerTime),
+          [canonicalId]: nextSrs,
         };
         const nextActiveReviewId =
           prev.activeReviewId &&
@@ -853,6 +866,13 @@ export default function App() {
           ...prev.srsById,
           [targetId]: nextCardSRS,
         };
+        const resolvedCard = resolveReviewCard(targetId, nextCardSRS, prev.cardsById);
+        const nextCardsById = resolvedCard
+          ? {
+              ...prev.cardsById,
+              [targetId]: resolvedCard,
+            }
+          : prev.cardsById;
 
         const nextActiveId = selectNextReviewCardId(
           nextSrsById,
@@ -866,6 +886,7 @@ export default function App() {
           const summary = buildSessionSummary('review', nextStats, answerTime, false, summaryId);
           return {
             ...prev,
+            cardsById: nextCardsById,
             srsById: nextSrsById,
             activeReviewId: null,
             reviewStats: buildEmptySessionStats(),
@@ -876,6 +897,7 @@ export default function App() {
 
         return {
           ...prev,
+          cardsById: nextCardsById,
           srsById: nextSrsById,
           activeReviewId: nextActiveId,
           reviewStats: nextStats,
@@ -894,12 +916,55 @@ export default function App() {
       setSession((prev) => {
         const nextCardsById = { ...prev.cardsById };
         const nextSrsById = { ...prev.srsById };
-        delete nextCardsById[cardId];
-        delete nextSrsById[cardId];
+        const canonicalId = getCanonicalSrsId(cardId);
+        const targetTileCard = getFlashcardById(cardId);
+        const existing = nextSrsById[canonicalId];
+
+        if (
+          existing &&
+          targetTileCard &&
+          !targetTileCard.isIrregular &&
+          canonicalId !== targetTileCard.id &&
+          existing.unlockedReadings &&
+          existing.unlockedReadings.length > 1
+        ) {
+          const remainingReadings = existing.unlockedReadings.filter(
+            (r) => r !== targetTileCard.displayReading
+          );
+          if (remainingReadings.length > 0) {
+            const updatedSrs: SRSCardState = {
+              ...existing,
+              unlockedReadings: remainingReadings,
+              pausedReadings: (existing.pausedReadings ?? []).filter(
+                (r) => r !== targetTileCard.displayReading
+              ),
+              focusedReading:
+                existing.focusedReading === targetTileCard.displayReading
+                  ? null
+                  : existing.focusedReading ?? null,
+              focusUntilStage:
+                existing.focusedReading === targetTileCard.displayReading
+                  ? null
+                  : existing.focusUntilStage ?? null,
+            };
+            nextSrsById[canonicalId] = updatedSrs;
+            const resolved = resolveReviewCard(canonicalId, updatedSrs, nextCardsById);
+            if (resolved) {
+              nextCardsById[canonicalId] = resolved;
+            }
+          } else {
+            delete nextCardsById[canonicalId];
+            delete nextSrsById[canonicalId];
+          }
+        } else {
+          delete nextCardsById[canonicalId];
+          delete nextSrsById[canonicalId];
+          delete nextCardsById[cardId];
+          delete nextSrsById[cardId];
+        }
 
         const nextActiveReviewId =
           prev.activeReviewId &&
-          prev.activeReviewId !== cardId &&
           nextSrsById[prev.activeReviewId] &&
           isCardDueForReview(nextSrsById[prev.activeReviewId], currentNow)
             ? prev.activeReviewId
@@ -1683,10 +1748,16 @@ export default function App() {
     (summary: SessionSummary | null): FlashcardData[] => {
       if (!summary) return [];
       return summary.incorrectCardIds
-        .map((id) => getFlashcardById(id) ?? session.cardsById[id] ?? null)
+        .map(
+          (id) =>
+            resolveReviewCard(id, session.srsById[id], session.cardsById) ??
+            getFlashcardById(id) ??
+            session.cardsById[id] ??
+            null
+        )
         .filter((c): c is FlashcardData => Boolean(c));
     },
-    [session.cardsById]
+    [session.cardsById, session.srsById]
   );
 
   if (dbStatus === 'loading') {
@@ -1743,6 +1814,7 @@ export default function App() {
           headerLeft={renderHeadingBar()}
           summaries={session.summaries}
           cardsById={session.cardsById}
+          srsById={session.srsById}
           activeCramQueueIds={activeCramQueueIds}
           activeCramQueueCount={session.cramQueue.length}
           onNavigate={switchView}
@@ -1828,9 +1900,9 @@ export default function App() {
   const latestReviewMissedCards = resolveSummaryMissedCards(latestReviewSummary);
 
   return (
-    <div className="h-screen w-screen overflow-hidden bg-slate-50 text-slate-900 flex flex-col justify-between p-4 sm:p-6 lg:p-8 xl:p-10">
+    <div className="h-screen w-screen overflow-y-hidden overflow-x-auto bg-slate-50 text-slate-900 flex flex-col justify-between p-4 sm:p-6 lg:p-8 xl:p-10">
       {/* Main 1080p Flashcard Canvas (shared layout for Review Mode and Learning Mode) */}
-      <main className="relative flex-1 w-full max-w-[1720px] mx-auto bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 lg:p-10 xl:p-12 grid grid-cols-[180px_minmax(320px,1fr)_minmax(180px,auto)] lg:grid-cols-[220px_minmax(420px,1fr)_minmax(220px,auto)] grid-rows-[minmax(0,1fr)] items-stretch gap-4 sm:gap-6 min-h-0">
+      <main className="relative flex-1 w-full max-w-[1720px] mx-auto bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 lg:p-10 xl:p-12 grid grid-cols-[auto_minmax(0,1fr)_minmax(0,45vw)] sm:grid-cols-[180px_minmax(0,1fr)_minmax(180px,42vw)] lg:grid-cols-[220px_minmax(0,1fr)_minmax(220px,42vw)] grid-rows-[minmax(0,1fr)] items-stretch gap-4 sm:gap-6 min-h-0">
         {/* Left Zone: Heading Bar */}
         <header className="self-start z-20 flex flex-col items-start gap-2.5">
           {renderHeadingBar()}
@@ -1881,8 +1953,8 @@ export default function App() {
 
                   <AnimatedKanjiWord
                     displayTerm={activeFlashcard.displayTerm}
-                    displayReading={activeFlashcard.displayReading}
-                    activeCardId={activeFlashcard.id}
+                    displayReading={activeSentence.sourceReading ?? activeFlashcard.displayReading}
+                    activeCardId={activeSentence.sourceCardId ?? activeFlashcard.id}
                     isIrregularActive={activeFlashcard.isIrregular}
                     targetUnits={targetUnits}
                     otherReviewCardIds={otherReviewCardIds}
@@ -1923,13 +1995,6 @@ export default function App() {
                   className="flex flex-col items-center gap-3 max-w-md"
                 >
                   <p className="text-xs font-mono text-slate-400">{stageLabel}</p>
-                  <button
-                    type="button"
-                    onClick={() => setIsRevealed(true)}
-                    className="px-6 py-3 text-sm font-medium text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
-                  >
-                    Reveal Answer
-                  </button>
                 </motion.div>
               )}
             </AnimatePresence>
@@ -2285,7 +2350,7 @@ export default function App() {
               }
             }}
             aria-label="Japanese flashcard sentence. Click to reveal or hide answer."
-            className="justify-self-end self-stretch flex flex-row-reverse items-start max-w-[30vw] xl:max-w-[36vw] overflow-x-auto min-h-0 cursor-pointer rounded-xl py-2 hover:bg-slate-50/70 transition-colors focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-slate-900"
+            className="relative z-40 justify-self-end self-stretch flex flex-row-reverse items-start h-full max-w-full overflow-visible min-h-0 cursor-pointer rounded-xl py-2 hover:bg-slate-50/70 transition-colors focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-slate-900"
           >
             <AnimatePresence mode="wait">
               <motion.div
@@ -2294,13 +2359,13 @@ export default function App() {
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: 4 }}
                 transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
-                className="h-full max-h-full w-fit shrink-0"
+                className="h-full max-h-full shrink-0"
               >
                 <VerticalSentence
                   segments={activeSentence.segments}
                   showFurigana={showFurigana}
                   highlightTargetYellow={highlightTargetYellow}
-                  activeCardId={activeFlashcard.id}
+                  activeCardId={activeSentence.sourceCardId ?? activeFlashcard.id}
                   isIrregularActive={activeFlashcard.isIrregular}
                   otherReviewCardIds={otherReviewCardIds}
                   revealedUnitKeys={revealedSentenceUnits}
@@ -2314,40 +2379,48 @@ export default function App() {
         )}
       </main>
 
-      {/* Bottom Zone: Incorrect / Correct */}
+      {/* Bottom Zone: Reveal Answer / Incorrect / Correct */}
       {activeFlashcard && (
-        <footer className="w-full max-w-[1720px] mx-auto pt-4 sm:pt-5 shrink-0 flex items-center justify-center gap-4 sm:gap-6">
-          <button
-            type="button"
-            disabled={!isRevealed}
-            title={!isRevealed ? 'Reveal the answer first before grading' : undefined}
-            onClick={() =>
-              view === 'learning'
-                ? handleLearningAnswer('incorrect')
-                : view === 'cram'
-                  ? handleCramAnswer('incorrect')
-                  : handleReviewAnswer('incorrect')
-            }
-            className="flex-1 sm:flex-initial sm:min-w-[220px] h-14 lg:h-16 px-8 rounded-xl border border-red-200 bg-red-50/80 hover:bg-red-100 active:scale-[0.99] disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-red-50/80 disabled:active:scale-100 text-red-700 text-base font-semibold transition-all flex items-center justify-center whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700"
-          >
-            Incorrect
-          </button>
+        <footer className="relative z-30 w-full max-w-[1720px] mx-auto pt-4 sm:pt-5 shrink-0 flex items-center justify-center gap-4 sm:gap-6">
+          {!isRevealed ? (
+            <button
+              type="button"
+              onClick={() => setIsRevealed(true)}
+              className="flex-1 sm:flex-initial sm:min-w-[464px] h-14 lg:h-16 px-8 rounded-xl bg-slate-900 hover:bg-slate-800 active:scale-[0.99] text-white text-base font-semibold transition-all flex items-center justify-center whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+            >
+              Reveal Answer
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  view === 'learning'
+                    ? handleLearningAnswer('incorrect')
+                    : view === 'cram'
+                      ? handleCramAnswer('incorrect')
+                      : handleReviewAnswer('incorrect')
+                }
+                className="flex-1 sm:flex-initial sm:min-w-[220px] h-14 lg:h-16 px-8 rounded-xl border border-red-200 bg-red-50/80 hover:bg-red-100 active:scale-[0.99] text-red-700 text-base font-semibold transition-all flex items-center justify-center whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700"
+              >
+                Incorrect
+              </button>
 
-          <button
-            type="button"
-            disabled={!isRevealed}
-            title={!isRevealed ? 'Reveal the answer first before grading' : undefined}
-            onClick={() =>
-              view === 'learning'
-                ? handleLearningAnswer('correct')
-                : view === 'cram'
-                  ? handleCramAnswer('correct')
-                  : handleReviewAnswer('correct')
-            }
-            className="flex-1 sm:flex-initial sm:min-w-[220px] h-14 lg:h-16 px-8 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-emerald-600 disabled:active:scale-100 text-white text-base font-semibold transition-all flex items-center justify-center whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
-          >
-            Correct
-          </button>
+              <button
+                type="button"
+                onClick={() =>
+                  view === 'learning'
+                    ? handleLearningAnswer('correct')
+                    : view === 'cram'
+                      ? handleCramAnswer('correct')
+                      : handleReviewAnswer('correct')
+                }
+                className="flex-1 sm:flex-initial sm:min-w-[220px] h-14 lg:h-16 px-8 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white text-base font-semibold transition-all flex items-center justify-center whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
+              >
+                Correct
+              </button>
+            </>
+          )}
         </footer>
       )}
       {renderImportModal()}

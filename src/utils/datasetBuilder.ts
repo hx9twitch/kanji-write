@@ -17,7 +17,7 @@ import {
   WKBunproVocabEntry,
   WKKanjiEntry,
 } from '../types/flashcard';
-import { TEST_REVIEWABLE_STAGES, createSeededReviewState, shuffleArray } from './srs';
+import { HOUR_MS, TEST_REVIEWABLE_STAGES, createSeededReviewState, shuffleArray } from './srs';
 
 interface RawYojiEntry {
   id: number;
@@ -427,9 +427,15 @@ function decomposeWithKana(word: string, rawReading: string): SentenceUnit[] | n
 
 function mergeAdjacentKanaUnits(units: SentenceUnit[]): SentenceUnit[] {
   const merged: SentenceUnit[] = [];
+  const isDigitOnly = (s: string) => /^[0-9０-９]+$/.test(s);
   for (const u of units) {
     const prev = merged[merged.length - 1];
-    if (prev && !prev.isKanji && !u.isKanji) {
+    if (
+      prev &&
+      !prev.isKanji &&
+      !u.isKanji &&
+      isDigitOnly(prev.text) === isDigitOnly(u.text)
+    ) {
       prev.text += u.text;
       prev.reading += u.reading;
     } else {
@@ -439,16 +445,79 @@ function mergeAdjacentKanaUnits(units: SentenceUnit[]): SentenceUnit[] {
   return merged;
 }
 
+export const DIGIT_TO_KANJI_NUMERAL: Record<string, string> = {
+  '0': '零',
+  '０': '零',
+  '1': '一',
+  '１': '一',
+  '2': '二',
+  '２': '二',
+  '3': '三',
+  '３': '三',
+  '4': '四',
+  '４': '四',
+  '5': '五',
+  '５': '五',
+  '6': '六',
+  '６': '六',
+  '7': '七',
+  '７': '七',
+  '8': '八',
+  '８': '八',
+  '9': '九',
+  '９': '九',
+  '10': '十',
+  '１０': '十',
+};
+
 export function buildUnitsForToken(
   text: string,
   reading?: string,
   perCharReadings?: string[]
 ): SentenceUnit[] {
-  if (!reading || !KANJI_CHAR_REGEX.test(text)) {
-    return [{ text, reading: katakanaToHiragana(reading ?? text), isKanji: false }];
+  if (!reading) {
+    return [{ text, reading: katakanaToHiragana(text), isKanji: false }];
   }
 
   const hiraReading = katakanaToHiragana(reading);
+
+  if (!KANJI_CHAR_REGEX.test(text)) {
+    const digitKanaMatch = /^([0-9０-９]+)([\u3041-\u3096\u30a1-\u30fc]+)$/.exec(text);
+    if (digitKanaMatch) {
+      const kanaRest = katakanaToHiragana(digitKanaMatch[2]);
+      if (hiraReading.endsWith(kanaRest) && hiraReading.length > kanaRest.length) {
+        return [
+          {
+            text: digitKanaMatch[1],
+            reading: hiraReading.slice(0, -kanaRest.length),
+            isKanji: false,
+          },
+          {
+            text: digitKanaMatch[2],
+            reading: kanaRest,
+            isKanji: false,
+          },
+        ];
+      }
+    }
+    return [{ text, reading: hiraReading, isKanji: false }];
+  }
+
+  const digitKanjiMatch = /^([0-9０-９]+)(.+)$/.exec(text);
+  if (digitKanjiMatch && KANJI_CHAR_REGEX.test(digitKanjiMatch[2])) {
+    const digitPart = digitKanjiMatch[1];
+    const restPart = digitKanjiMatch[2];
+    for (let splitIdx = 1; splitIdx < hiraReading.length; splitIdx++) {
+      const subUnits = decomposeWithKana(restPart, hiraReading.slice(splitIdx));
+      if (subUnits) {
+        return mergeAdjacentKanaUnits([
+          { text: digitPart, reading: hiraReading.slice(0, splitIdx), isKanji: false },
+          ...subUnits,
+        ]);
+      }
+    }
+  }
+
   const chars = Array.from(text);
 
   if (
@@ -495,8 +564,16 @@ export function buildUnitsForToken(
 }
 
 export function ensureSegmentUnits(segment: SentenceSegment): SentenceUnit[] {
-  if (segment.units && segment.units.length > 0) return segment.units;
-  return buildUnitsForToken(segment.text, segment.reading);
+  const rawUnits =
+    segment.units && segment.units.length > 0
+      ? segment.units
+      : buildUnitsForToken(segment.text, segment.reading);
+  if (FOLDED_LEGACY_CARD_ID_MAP.size === 0) return rawUnits;
+  return rawUnits.map((u) => {
+    if (!u.cardId) return u;
+    const mapped = FOLDED_LEGACY_CARD_ID_MAP.get(u.cardId);
+    return mapped ? { ...u, cardId: mapped } : u;
+  });
 }
 
 function cleanGlossForSentence(gloss: string): string {
@@ -606,9 +683,12 @@ function parseTatoebaTranscription(
 
   const flushTarget = () => {
     if (!inTarget) return;
-    const combinedReading = targetReadingParts.join('') || fallbackReading;
+    const rawCombined = targetReadingParts.join('');
+    const hasCorruptDigits = /[0-9０-９]/.test(rawCombined);
+    const combinedReading =
+      rawCombined && !hasCorruptDigits ? rawCombined : fallbackReading;
     const units =
-      targetUnits.length > 0
+      !hasCorruptDigits && targetUnits.length > 0
         ? mergeAdjacentKanaUnits(targetUnits)
         : buildUnitsForToken(targetSurface, combinedReading);
     segments.push({
@@ -935,9 +1015,31 @@ interface CardBuilderAccumulator {
   displayTerm: string;
   displayReading: string;
   isIrregular: boolean;
+  isMergedPair?: boolean;
   wkLevel: number | string;
   vocabs: WKBunproVocabEntry[];
   rendakuVocabKeys?: Set<string>;
+}
+
+export interface MergedPairCardRecord {
+  id: string;
+  displayTerm: string;
+  displayReading: string;
+  wkLevel: number | string;
+  replacedCardIds: string[];
+  words: { w: string; r: string; g: string }[];
+}
+
+export interface ExceptionRecordRaw {
+  acc: CardBuilderAccumulator;
+  status: 'removed' | 'kept_only_kanji';
+  soleKanjiReasons: string[];
+}
+
+export interface RareReadingRecordRaw {
+  acc: CardBuilderAccumulator;
+  status: 'removed' | 'kept_only_kanji';
+  soleKanjiReasons: string[];
 }
 
 function vocabKey(vocab: WKBunproVocabEntry): string {
@@ -954,9 +1056,23 @@ export function isBunproLevel(level: number | string): boolean {
 
 const DECOMPOSED_LEGACY_CARD_ID_MAP = new Map<string, string>();
 
+function getCatalogLevelSortRank(level: number | string): number {
+  if (typeof level === 'number') return level;
+  if (typeof level === 'string' && level.startsWith('extra_')) {
+    const n = Number(level.slice(6));
+    return 100 + (Number.isFinite(n) ? n : 99);
+  }
+  const bpOrder: Record<string, number> = { n5: 201, n4: 202, n3: 203, n2: 204, n1: 205 };
+  if (typeof level === 'string' && bpOrder[level]) return bpOrder[level];
+  return 300;
+}
+
 function buildCatalog(): {
   byLevel: Map<number | string, FlashcardData[]>;
   buildSentencesForAcc: (acc: CardBuilderAccumulator) => CardSentence[];
+  exceptionRecords: ExceptionRecordRaw[];
+  rareReadingRecords: RareReadingRecordRaw[];
+  mergedPairRecords: MergedPairCardRecord[];
 } {
   const byLevel = new Map<number | string, FlashcardData[]>();
   for (let lvl = 1; lvl <= 60; lvl++) {
@@ -1227,6 +1343,8 @@ function buildCatalog(): {
         ...s,
         segments: normalizedSegments,
         attribution: s.attribution ?? 'AI Generated',
+        sourceReading: s.sourceReading ?? acc.displayReading,
+        sourceCardId: s.sourceCardId ?? acc.id,
       });
       if (isRendakuSentence) totalRendakuSelected++;
       else totalNonRendakuSelected++;
@@ -1346,20 +1464,6 @@ function buildCatalog(): {
 
     return sentences;
   };
-
-  for (const acc of wkAccById.values()) {
-    const sentences = buildSentencesForAcc(acc);
-    const card: FlashcardData = {
-      id: acc.id,
-      displayTerm: acc.displayTerm,
-      displayReading: acc.displayReading,
-      isIrregular: acc.isIrregular,
-      wkLevel: acc.wkLevel,
-      sentences,
-    };
-    const list = byLevel.get(card.wkLevel);
-    if (list) list.push(card);
-  }
 
   // Bunpro N5-N1 categories for vocabulary not covered in WaniKani levels 1-60
   const allVocabs = [...WK_BUNPRO_VOCAB, ...BUNPRO_EXTRA_VOCAB];
@@ -1483,23 +1587,14 @@ function buildCatalog(): {
     1: 'n1',
   };
 
+  // Consolidate all accumulators before pair merging, filtering, and sentence building
+  const allAccs: CardBuilderAccumulator[] = Array.from(wkAccById.values());
   for (const extraAcc of extraWkAccById.values()) {
-    const sentences = buildSentencesForAcc(extraAcc);
-    const card: FlashcardData = {
-      id: extraAcc.id,
-      displayTerm: extraAcc.displayTerm,
-      displayReading: extraAcc.displayReading,
-      isIrregular: false,
-      wkLevel: extraAcc.wkLevel,
-      sentences,
-    };
-    const list = byLevel.get(extraAcc.wkLevel);
-    if (list) list.push(card);
+    allAccs.push(extraAcc);
   }
-
   for (const [id, item] of bpAccById.entries()) {
     const levelKey = BV_TO_KEY[item.maxBv] ?? 'n1';
-    const acc: CardBuilderAccumulator = {
+    allAccs.push({
       id,
       displayTerm: item.displayTerm,
       displayReading: item.displayReading,
@@ -1507,21 +1602,294 @@ function buildCatalog(): {
       wkLevel: levelKey,
       vocabs: item.vocabs,
       rendakuVocabKeys: item.rendakuVocabKeys,
-    };
+    });
+  }
+
+  // Step #4: Merge exclusive kanji pairs into single cards (do NOT merge one-sided dependencies)
+  const nonIdiomVocabsBySurface = new Map<string, WKBunproVocabEntry>();
+  const nonIdiomWordsByKanji = new Map<string, Set<string>>();
+  for (const vocab of allVocabs) {
+    if (!nonIdiomVocabsBySurface.has(vocab.w)) {
+      nonIdiomVocabsBySurface.set(vocab.w, vocab);
+    }
+    for (const ch of Array.from(vocab.w)) {
+      if (!KANJI_CHAR_REGEX.test(ch)) continue;
+      let set = nonIdiomWordsByKanji.get(ch);
+      if (!set) {
+        set = new Set<string>();
+        nonIdiomWordsByKanji.set(ch, set);
+      }
+      set.add(vocab.w);
+    }
+  }
+
+  const exclusivePairGroups: { kanjis: string[]; words: WKBunproVocabEntry[] }[] = [];
+  const seenExclusivePairSurface = new Set<string>();
+  const pairKanjisByMultiSignature = new Map<string, string[]>();
+
+  for (const [kanji, wordSet] of nonIdiomWordsByKanji.entries()) {
+    if (wordSet.size > 1) {
+      const signature = Array.from(wordSet).sort().join('\0');
+      let list = pairKanjisByMultiSignature.get(signature);
+      if (!list) {
+        list = [];
+        pairKanjisByMultiSignature.set(signature, list);
+      }
+      list.push(kanji);
+      continue;
+    }
+
+    if (wordSet.size !== 1) continue;
+    const surface = Array.from(wordSet)[0];
+    const vocab = nonIdiomVocabsBySurface.get(surface);
+    if (!vocab) continue;
+    const wordKanjis = Array.from(vocab.w).filter((ch) => KANJI_CHAR_REGEX.test(ch));
+    const uniqueWordKanjis = Array.from(new Set(wordKanjis));
+    if (uniqueWordKanjis.length < 2) continue;
+
+    const allExclusive = uniqueWordKanjis.every(
+      (ch) => (nonIdiomWordsByKanji.get(ch)?.size ?? 0) === 1
+    );
+    if (allExclusive && !seenExclusivePairSurface.has(surface)) {
+      seenExclusivePairSurface.add(surface);
+      exclusivePairGroups.push({ kanjis: uniqueWordKanjis, words: [vocab] });
+    }
+  }
+
+  for (const [signature, groupKanjis] of pairKanjisByMultiSignature.entries()) {
+    if (groupKanjis.length < 2) continue;
+    const groupWords = signature
+      .split('\0')
+      .map((s) => nonIdiomVocabsBySurface.get(s))
+      .filter((v): v is WKBunproVocabEntry => Boolean(v))
+      .sort((a, b) => a.w.length - b.w.length || a.w.localeCompare(b.w, 'ja'));
+    if (groupWords.length === 0) continue;
+
+    const primaryWord = groupWords[0];
+    const groupKanjiSet = new Set(groupKanjis);
+    const orderedKanjis: string[] = [];
+    for (const ch of Array.from(primaryWord.w)) {
+      if (groupKanjiSet.has(ch) && !orderedKanjis.includes(ch)) {
+        orderedKanjis.push(ch);
+      }
+    }
+    for (const ch of groupKanjis) {
+      if (!orderedKanjis.includes(ch)) orderedKanjis.push(ch);
+    }
+    exclusivePairGroups.push({ kanjis: orderedKanjis, words: groupWords });
+  }
+
+  const mergedPairRecords: MergedPairCardRecord[] = [];
+  const replacedAccIds = new Set<string>();
+  const addedPairAccs: CardBuilderAccumulator[] = [];
+
+  for (const group of exclusivePairGroups) {
+    const groupSet = new Set(group.kanjis);
+    const memberAccs = allAccs.filter(
+      (acc) => !acc.isIrregular && groupSet.has(acc.displayTerm)
+    );
+    const coveredMembers = new Set(memberAccs.map((a) => a.displayTerm));
+    if (coveredMembers.size < 2) continue;
+
+    const primaryWord = group.words[0];
+    const pairTerm = group.kanjis.join('');
+    let pairReading = '';
+    if (primaryWord && primaryWord.w === pairTerm) {
+      pairReading = katakanaToHiragana(primaryWord.r);
+    } else {
+      pairReading = group.kanjis
+        .map((k) => memberAccs.find((a) => a.displayTerm === k)?.displayReading ?? '')
+        .join('');
+    }
+    if (!pairReading && primaryWord) {
+      pairReading = katakanaToHiragana(primaryWord.r);
+    }
+
+    const mergedId = `${pairTerm}・${pairReading}`;
+    const sortedLevels = memberAccs
+      .map((a) => a.wkLevel)
+      .sort((a, b) => getCatalogLevelSortRank(a) - getCatalogLevelSortRank(b));
+    const mergedLevel = sortedLevels[0] ?? 'other';
+
+    const mergedVocabs: WKBunproVocabEntry[] = [];
+    const seenW = new Set<string>();
+    for (const a of memberAccs) {
+      for (const v of a.vocabs) {
+        if (!seenW.has(v.w)) {
+          seenW.add(v.w);
+          mergedVocabs.push(v);
+        }
+      }
+    }
+    for (const v of group.words) {
+      if (!seenW.has(v.w)) {
+        seenW.add(v.w);
+        mergedVocabs.push(v);
+      }
+    }
+
+    const mergedRendakuKeys = new Set<string>();
+    for (const a of memberAccs) {
+      for (const k of a.rendakuVocabKeys ?? []) {
+        mergedRendakuKeys.add(k);
+      }
+    }
+
+    const replacedIds = memberAccs.map((a) => a.id);
+    for (const oldId of replacedIds) {
+      replacedAccIds.add(oldId);
+      FOLDED_LEGACY_CARD_ID_MAP.set(oldId, mergedId);
+    }
+
+    addedPairAccs.push({
+      id: mergedId,
+      displayTerm: pairTerm,
+      displayReading: pairReading,
+      isIrregular: false,
+      isMergedPair: true,
+      wkLevel: mergedLevel,
+      vocabs: mergedVocabs,
+      rendakuVocabKeys: mergedRendakuKeys,
+    });
+
+    mergedPairRecords.push({
+      id: mergedId,
+      displayTerm: pairTerm,
+      displayReading: pairReading,
+      wkLevel: mergedLevel,
+      replacedCardIds: replacedIds,
+      words: mergedVocabs.map((v) => ({
+        w: v.w,
+        r: katakanaToHiragana(v.r),
+        g: v.g,
+      })),
+    });
+  }
+
+  const postMergeAccs = [
+    ...allAccs.filter((a) => !replacedAccIds.has(a.id)),
+    ...addedPairAccs,
+  ];
+
+  // Step #5 & #6: Remove Exceptions (isIrregular) and Rare Extra/Bunpro Readings (< 3 vocab words),
+  // while keeping at least one card for every kanji so all kanji stay represented.
+  const isRareBonusAcc = (acc: CardBuilderAccumulator): boolean =>
+    !acc.isIrregular &&
+    !acc.isMergedPair &&
+    typeof acc.wkLevel === 'string' &&
+    acc.vocabs.length < 3;
+
+  const extractKanjiChars = (term: string): string[] =>
+    Array.from(term).filter((ch) => KANJI_CHAR_REGEX.test(ch));
+
+  const allKanjiInDeck = new Set<string>();
+  for (const acc of postMergeAccs) {
+    for (const k of extractKanjiChars(acc.displayTerm)) {
+      allKanjiInDeck.add(k);
+    }
+  }
+
+  const keptAccIds = new Set<string>();
+  const coveredKanji = new Set<string>();
+
+  for (const acc of postMergeAccs) {
+    if (!acc.isIrregular && !isRareBonusAcc(acc)) {
+      keptAccIds.add(acc.id);
+      for (const k of extractKanjiChars(acc.displayTerm)) {
+        coveredKanji.add(k);
+      }
+    }
+  }
+
+  // Fallback Pass A (#6): if a kanji ONLY has rare Extra/Bunpro readings (< 3 words), keep its primary/best one
+  const rareKeptReasons = new Map<string, Set<string>>();
+  for (const kanji of allKanjiInDeck) {
+    if (coveredKanji.has(kanji)) continue;
+    const candidates = postMergeAccs
+      .filter((acc) => isRareBonusAcc(acc) && acc.displayTerm === kanji)
+      .sort(
+        (a, b) =>
+          b.vocabs.length - a.vocabs.length ||
+          getCatalogLevelSortRank(a.wkLevel) - getCatalogLevelSortRank(b.wkLevel) ||
+          a.displayReading.length - b.displayReading.length ||
+          a.id.localeCompare(b.id, 'ja')
+      );
+    if (candidates.length > 0) {
+      const chosen = candidates[0];
+      keptAccIds.add(chosen.id);
+      coveredKanji.add(kanji);
+      let reasons = rareKeptReasons.get(chosen.id);
+      if (!reasons) {
+        reasons = new Set<string>();
+        rareKeptReasons.set(chosen.id, reasons);
+      }
+      reasons.add(kanji);
+    }
+  }
+
+  // Fallback Pass B (#5): if a kanji ONLY exists in exception (irregular) cards, keep a covering exception card
+  const exceptionKeptReasons = new Map<string, Set<string>>();
+  for (const kanji of allKanjiInDeck) {
+    if (coveredKanji.has(kanji)) continue;
+    const candidates = postMergeAccs
+      .filter((acc) => acc.isIrregular && extractKanjiChars(acc.displayTerm).includes(kanji))
+      .sort(
+        (a, b) =>
+          a.displayTerm.length - b.displayTerm.length ||
+          b.vocabs.length - a.vocabs.length ||
+          getCatalogLevelSortRank(a.wkLevel) - getCatalogLevelSortRank(b.wkLevel) ||
+          a.id.localeCompare(b.id, 'ja')
+      );
+    if (candidates.length > 0) {
+      const chosen = candidates[0];
+      keptAccIds.add(chosen.id);
+      for (const k of extractKanjiChars(chosen.displayTerm)) {
+        coveredKanji.add(k);
+      }
+      let reasons = exceptionKeptReasons.get(chosen.id);
+      if (!reasons) {
+        reasons = new Set<string>();
+        exceptionKeptReasons.set(chosen.id, reasons);
+      }
+      reasons.add(kanji);
+    }
+  }
+
+  const exceptionRecords: ExceptionRecordRaw[] = [];
+  const rareReadingRecords: RareReadingRecordRaw[] = [];
+
+  for (const acc of postMergeAccs) {
+    const isKept = keptAccIds.has(acc.id);
+    if (acc.isIrregular) {
+      exceptionRecords.push({
+        acc,
+        status: isKept ? 'kept_only_kanji' : 'removed',
+        soleKanjiReasons: Array.from(exceptionKeptReasons.get(acc.id) ?? []),
+      });
+    } else if (isRareBonusAcc(acc)) {
+      rareReadingRecords.push({
+        acc,
+        status: isKept ? 'kept_only_kanji' : 'removed',
+        soleKanjiReasons: Array.from(rareKeptReasons.get(acc.id) ?? []),
+      });
+    }
+
+    if (!isKept) continue;
+
     const sentences = buildSentencesForAcc(acc);
     const card: FlashcardData = {
       id: acc.id,
       displayTerm: acc.displayTerm,
       displayReading: acc.displayReading,
       isIrregular: acc.isIrregular,
-      wkLevel: levelKey,
+      wkLevel: acc.wkLevel,
       sentences,
     };
-    const list = byLevel.get(levelKey);
+    const list = byLevel.get(card.wkLevel);
     if (list) list.push(card);
   }
 
-  for (const [lvl, list] of byLevel.entries()) {
+  for (const [, list] of byLevel.entries()) {
     list.sort((a, b) => {
       if (a.isIrregular !== b.isIrregular) return Number(a.isIrregular) - Number(b.isIrregular);
       return (
@@ -1529,17 +1897,37 @@ function buildCatalog(): {
         a.displayReading.localeCompare(b.displayReading, 'ja')
       );
     });
-    byLevel.set(lvl, list);
   }
 
-  return { byLevel, buildSentencesForAcc };
+  return {
+    byLevel,
+    buildSentencesForAcc,
+    exceptionRecords,
+    rareReadingRecords,
+    mergedPairRecords,
+  };
 }
 
-const { byLevel: CATALOG_BY_LEVEL, buildSentencesForAcc } = buildCatalog();
+const {
+  byLevel: CATALOG_BY_LEVEL,
+  buildSentencesForAcc,
+  exceptionRecords: RAW_EXCEPTION_RECORDS,
+  rareReadingRecords: RAW_RARE_READING_RECORDS,
+  mergedPairRecords: MERGED_PAIR_RECORDS,
+} = buildCatalog();
 const CATALOG_BY_ID = new Map<string, FlashcardData>();
+const CATALOG_BY_CANONICAL_TERM = new Map<string, FlashcardData[]>();
 for (const list of CATALOG_BY_LEVEL.values()) {
   for (const card of list) {
     CATALOG_BY_ID.set(card.id, card);
+    if (!card.isIrregular && Array.from(card.displayTerm).length === 1) {
+      let termList = CATALOG_BY_CANONICAL_TERM.get(card.displayTerm);
+      if (!termList) {
+        termList = [];
+        CATALOG_BY_CANONICAL_TERM.set(card.displayTerm, termList);
+      }
+      termList.push(card);
+    }
   }
 }
 
@@ -1605,6 +1993,219 @@ export function getFlashcardById(id: string): FlashcardData | undefined {
   const aliasId =
     FOLDED_LEGACY_CARD_ID_MAP.get(id) ?? DECOMPOSED_LEGACY_CARD_ID_MAP.get(id);
   return aliasId ? CATALOG_BY_ID.get(aliasId) : undefined;
+}
+
+/**
+ * Returns the canonical SRS card ID for a card or raw ID:
+ * - Single-kanji regular reading cards ("日・にち", "日・じつ") collapse to the kanji ("日")
+ * - Merged pairs ("岐阜・ぎふ") and kept exceptions ("檸檬・れもん") keep their full ID
+ */
+export function getCanonicalSrsId(cardOrId: FlashcardData | string): string {
+  if (typeof cardOrId !== 'string') {
+    if (!cardOrId.isIrregular && Array.from(cardOrId.displayTerm).length === 1) {
+      return cardOrId.displayTerm;
+    }
+    return cardOrId.id;
+  }
+
+  const direct = getFlashcardById(cardOrId);
+  if (direct) {
+    return getCanonicalSrsId(direct);
+  }
+
+  if (CATALOG_BY_CANONICAL_TERM.has(cardOrId)) {
+    return cardOrId;
+  }
+
+  const prefix = cardOrId.split('・')[0];
+  if (
+    prefix &&
+    prefix !== cardOrId &&
+    Array.from(prefix).length === 1 &&
+    CATALOG_BY_CANONICAL_TERM.has(prefix)
+  ) {
+    return prefix;
+  }
+
+  return cardOrId;
+}
+
+/**
+ * Resolves a FlashcardData view for a canonical SRS card ID, filtering/combining sentences
+ * across unlocked readings and respecting focusedReading / pausedReadings.
+ */
+export function resolveReviewCard(
+  canonicalOrRawId: string,
+  srs?: SRSCardState,
+  extraCardsById: Record<string, FlashcardData> = {}
+): FlashcardData | undefined {
+  const direct =
+    CATALOG_BY_ID.get(canonicalOrRawId) ??
+    YOJI_BY_ID.get(canonicalOrRawId) ??
+    extraCardsById[canonicalOrRawId];
+  if (direct) return direct;
+
+  const readingCards = CATALOG_BY_CANONICAL_TERM.get(canonicalOrRawId);
+  if (!readingCards || readingCards.length === 0) {
+    return getFlashcardById(canonicalOrRawId);
+  }
+
+  const unlocked = srs?.unlockedReadings;
+  let activeCards = readingCards;
+
+  if (unlocked && unlocked.length > 0) {
+    const unlockedCards = readingCards.filter((c) => unlocked.includes(c.displayReading));
+    if (unlockedCards.length > 0) {
+      if (srs?.focusedReading && unlocked.includes(srs.focusedReading)) {
+        const focusedCards = unlockedCards.filter(
+          (c) => c.displayReading === srs.focusedReading
+        );
+        if (focusedCards.length > 0) {
+          activeCards = focusedCards;
+        } else {
+          activeCards = unlockedCards;
+        }
+      } else {
+        const pausedSet = new Set(srs?.pausedReadings ?? []);
+        const unpaused = unlockedCards.filter((c) => !pausedSet.has(c.displayReading));
+        activeCards = unpaused.length > 0 ? unpaused : unlockedCards;
+      }
+    }
+  }
+
+  const mergedSentences: CardSentence[] = [];
+  const seenSentenceText = new Set<string>();
+  for (const c of activeCards) {
+    for (const s of c.sentences) {
+      if (seenSentenceText.has(s.sentence)) continue;
+      seenSentenceText.add(s.sentence);
+      mergedSentences.push(s);
+    }
+  }
+
+  const earliestLevel = activeCards
+    .map((c) => c.wkLevel)
+    .sort((a, b) => getCatalogLevelSortRank(a) - getCatalogLevelSortRank(b))[0];
+
+  return {
+    id: canonicalOrRawId,
+    displayTerm: canonicalOrRawId,
+    displayReading: activeCards[0]?.displayReading ?? '',
+    isIrregular: false,
+    wkLevel: earliestLevel ?? readingCards[0].wkLevel,
+    sentences: mergedSentences,
+  };
+}
+
+/**
+ * Normalizes / migrates saved SRS entries so single-kanji readings share one canonical
+ * kanji card ID. If an imported/saved map contains multiple separate reading cards for the
+ * same kanji, they are merged and reset to Beginner 1 as requested.
+ */
+export function migrateSrsMapToCanonical(
+  rawSrsById: Record<string, SRSCardState>,
+  extraCardsById: Record<string, FlashcardData> = {},
+  now = Date.now()
+): {
+  srsById: Record<string, SRSCardState>;
+  cardsById: Record<string, FlashcardData>;
+} {
+  type GroupItem = {
+    rawId: string;
+    entry: SRSCardState;
+    readingCard?: FlashcardData;
+  };
+
+  const groups = new Map<string, GroupItem[]>();
+
+  for (const [rawId, entry] of Object.entries(rawSrsById)) {
+    if (!entry) continue;
+    const id = entry.id || rawId;
+    const readingCard = getFlashcardById(id) ?? extraCardsById[id];
+    const isCanonicalSingle =
+      !readingCard &&
+      CATALOG_BY_CANONICAL_TERM.has(id);
+    if (!readingCard && !isCanonicalSingle) continue;
+
+    const canonicalId = readingCard ? getCanonicalSrsId(readingCard) : id;
+    let list = groups.get(canonicalId);
+    if (!list) {
+      list = [];
+      groups.set(canonicalId, list);
+    }
+    list.push({ rawId: id, entry, readingCard });
+  }
+
+  const srsById: Record<string, SRSCardState> = {};
+  const cardsById: Record<string, FlashcardData> = {};
+
+  for (const [canonicalId, items] of groups.entries()) {
+    const unlockedReadings: string[] = [];
+    for (const item of items) {
+      if (item.readingCard && !item.readingCard.isIrregular) {
+        if (!unlockedReadings.includes(item.readingCard.displayReading)) {
+          unlockedReadings.push(item.readingCard.displayReading);
+        }
+      }
+      for (const r of item.entry.unlockedReadings ?? []) {
+        if (r && !unlockedReadings.includes(r)) {
+          unlockedReadings.push(r);
+        }
+      }
+    }
+
+    if (items.length === 1) {
+      const only = items[0];
+      const canonicalSrs: SRSCardState = {
+        ...only.entry,
+        id: canonicalId,
+        completedAt: only.entry.completedAt ?? only.entry.lastReviewedAt ?? null,
+        unlockedReadings:
+          unlockedReadings.length > 0 ? unlockedReadings : only.entry.unlockedReadings,
+        pausedReadings: only.entry.pausedReadings ?? [],
+        focusedReading: only.entry.focusedReading ?? null,
+        focusUntilStage: only.entry.focusUntilStage ?? null,
+      };
+      const resolvedCard = resolveReviewCard(canonicalId, canonicalSrs, extraCardsById);
+      if (!resolvedCard) continue;
+      srsById[canonicalId] = canonicalSrs;
+      cardsById[canonicalId] = resolvedCard;
+      continue;
+    }
+
+    // Multiple separate reading entries for the same kanji -> merge & reset to Beginner 1
+    let totalCorrect = 0;
+    let totalIncorrect = 0;
+    let latestReviewedAt: number | null = null;
+    for (const item of items) {
+      totalCorrect += item.entry.correctCount ?? 0;
+      totalIncorrect += item.entry.incorrectCount ?? 0;
+      const lr = item.entry.lastReviewedAt ?? item.entry.completedAt ?? null;
+      if (lr !== null && (latestReviewedAt === null || lr > latestReviewedAt)) {
+        latestReviewedAt = lr;
+      }
+    }
+
+    const mergedSrs: SRSCardState = {
+      id: canonicalId,
+      stage: 'beginner_1',
+      completedAt: now,
+      nextReviewAt: now + 4 * HOUR_MS,
+      lastReviewedAt: latestReviewedAt ?? now,
+      correctCount: totalCorrect,
+      incorrectCount: totalIncorrect,
+      unlockedReadings: unlockedReadings.length > 0 ? unlockedReadings : undefined,
+      pausedReadings: [],
+      focusedReading: null,
+      focusUntilStage: null,
+    };
+    const resolvedCard = resolveReviewCard(canonicalId, mergedSrs, extraCardsById);
+    if (!resolvedCard) continue;
+    srsById[canonicalId] = mergedSrs;
+    cardsById[canonicalId] = resolvedCard;
+  }
+
+  return { srsById, cardsById };
 }
 
 export function getFlashcardsByLevel(level: number | string): FlashcardData[] {
@@ -1738,17 +2339,39 @@ export function createRandomReviewTestPool(count = 10): {
   }
 
   const now = Date.now();
-  const cardsById: Record<string, FlashcardData> = {};
-  const srsById: Record<string, SRSCardState> = {};
+  const rawSrsById: Record<string, SRSCardState> = {};
 
   picked.forEach((card, idx) => {
+    const canonicalId = getCanonicalSrsId(card);
     const stage =
       TEST_REVIEWABLE_STAGES[Math.floor(Math.random() * TEST_REVIEWABLE_STAGES.length)];
-    cardsById[card.id] = card;
-    srsById[card.id] = createSeededReviewState(card.id, stage, now, (count - idx) * 60_000);
+    const existing = rawSrsById[canonicalId];
+    if (existing) {
+      const unlocked = Array.from(
+        new Set([...(existing.unlockedReadings ?? []), card.displayReading])
+      );
+      rawSrsById[canonicalId] = {
+        ...existing,
+        unlockedReadings: unlocked,
+      };
+    } else {
+      rawSrsById[canonicalId] = {
+        ...createSeededReviewState(canonicalId, stage, now, (count - idx) * 60_000),
+        unlockedReadings: card.isIrregular ? undefined : [card.displayReading],
+        pausedReadings: [],
+        focusedReading: null,
+        focusUntilStage: null,
+      };
+    }
   });
 
-  return { cardsById, srsById };
+  const cardsById: Record<string, FlashcardData> = {};
+  for (const [canonicalId, srs] of Object.entries(rawSrsById)) {
+    const resolved = resolveReviewCard(canonicalId, srs);
+    if (resolved) cardsById[canonicalId] = resolved;
+  }
+
+  return { cardsById, srsById: rawSrsById };
 }
 
 export interface DictionaryWordEntry {
@@ -2223,6 +2846,7 @@ export interface ExclusiveWordKanjiAnalyticsItem {
   word: DictionaryWordEntry;
   kanjis: string[];
   kind: 'single' | 'pair';
+  words: DictionaryWordEntry[];
 }
 
 export interface SharedWordUniqueKanjiAnalyticsItem {
@@ -2231,9 +2855,17 @@ export interface SharedWordUniqueKanjiAnalyticsItem {
   otherKanjis: { kanji: string; totalWords: number }[];
 }
 
+export interface OneSidedKanjiDependencyItem {
+  kanji: string;
+  primaryWord: DictionaryWordEntry;
+  words: DictionaryWordEntry[];
+  requiredPartners: { kanji: string; totalWords: number }[];
+}
+
 export interface KanjiAnalyticsData {
   exclusiveSinglesAndPairs: ExclusiveWordKanjiAnalyticsItem[];
   uniqueKanjiWithSharedOthers: SharedWordUniqueKanjiAnalyticsItem[];
+  oneSidedDependencies: OneSidedKanjiDependencyItem[];
   totalDistinctKanji: number;
   totalDistinctWords: number;
 }
@@ -2263,9 +2895,22 @@ export function getKanjiAnalytics(): KanjiAnalyticsData {
 
   const exclusiveSinglesAndPairs: ExclusiveWordKanjiAnalyticsItem[] = [];
   const uniqueKanjiWithSharedOthers: SharedWordUniqueKanjiAnalyticsItem[] = [];
+  const oneSidedDependencies: OneSidedKanjiDependencyItem[] = [];
   const seenExclusiveSurface = new Set<string>();
+  const kanjisByMultiWordSignature = new Map<string, string[]>();
 
   for (const [kanji, wordSet] of wordsSetByKanji.entries()) {
+    if (wordSet.size > 1) {
+      const signature = Array.from(wordSet).sort().join('\0');
+      let list = kanjisByMultiWordSignature.get(signature);
+      if (!list) {
+        list = [];
+        kanjisByMultiWordSignature.set(signature, list);
+      }
+      list.push(kanji);
+      continue;
+    }
+
     if (wordSet.size !== 1) continue;
     const surface = Array.from(wordSet)[0];
     const word = primaryWordBySurface.get(surface);
@@ -2282,6 +2927,7 @@ export function getKanjiAnalytics(): KanjiAnalyticsData {
           word,
           kanjis: word.kanjis,
           kind: word.kanjis.length === 1 ? 'single' : 'pair',
+          words: [word],
         });
       }
     } else {
@@ -2299,13 +2945,178 @@ export function getKanjiAnalytics(): KanjiAnalyticsData {
     }
   }
 
+  const exclusiveMultiWordKanjis = new Set<string>();
+
+  // Kanji that appear in 2+ words, but ALWAYS exclusively together across that exact word set
+  for (const [signature, groupKanjis] of kanjisByMultiWordSignature.entries()) {
+    if (groupKanjis.length < 2) continue;
+    const surfaces = signature.split('\0');
+    const groupWords = surfaces
+      .map((s) => primaryWordBySurface.get(s))
+      .filter((w): w is DictionaryWordEntry => Boolean(w))
+      .sort((a, b) => a.w.length - b.w.length || a.w.localeCompare(b.w, 'ja'));
+    if (groupWords.length === 0) continue;
+
+    const primaryWord = groupWords[0];
+    const groupKanjiSet = new Set(groupKanjis);
+    const orderedKanjis: string[] = [];
+    for (const ch of primaryWord.kanjis) {
+      if (groupKanjiSet.has(ch) && !orderedKanjis.includes(ch)) {
+        orderedKanjis.push(ch);
+      }
+    }
+    for (const ch of groupKanjis) {
+      if (!orderedKanjis.includes(ch)) {
+        orderedKanjis.push(ch);
+      }
+    }
+
+    for (const ch of orderedKanjis) {
+      exclusiveMultiWordKanjis.add(ch);
+    }
+
+    exclusiveSinglesAndPairs.push({
+      word: primaryWord,
+      kanjis: orderedKanjis,
+      kind: 'pair',
+      words: groupWords,
+    });
+  }
+
+  // Kanji in 2+ words that never appear without a broader partner kanji (one-sided dependency)
+  for (const [kanji, wordSet] of wordsSetByKanji.entries()) {
+    if (wordSet.size < 2 || exclusiveMultiWordKanjis.has(kanji)) continue;
+    const surfaces = Array.from(wordSet);
+    const requiredPartners: { kanji: string; totalWords: number }[] = [];
+
+    for (const [partner, partnerSet] of wordsSetByKanji.entries()) {
+      if (partner === kanji || partnerSet.size <= wordSet.size) continue;
+      if (surfaces.every((s) => partnerSet.has(s))) {
+        requiredPartners.push({ kanji: partner, totalWords: partnerSet.size });
+      }
+    }
+
+    if (requiredPartners.length === 0) continue;
+
+    const words = surfaces
+      .map((s) => primaryWordBySurface.get(s))
+      .filter((w): w is DictionaryWordEntry => Boolean(w))
+      .sort((a, b) => a.w.length - b.w.length || a.w.localeCompare(b.w, 'ja'));
+    if (words.length === 0) continue;
+
+    oneSidedDependencies.push({
+      kanji,
+      primaryWord: words[0],
+      words,
+      requiredPartners,
+    });
+  }
+
   cachedAnalytics = {
     exclusiveSinglesAndPairs,
     uniqueKanjiWithSharedOthers,
+    oneSidedDependencies,
     totalDistinctKanji: wordsSetByKanji.size,
     totalDistinctWords: primaryWordBySurface.size,
   };
   return cachedAnalytics;
+}
+
+export interface ExceptionAnalyticsItem {
+  id: string;
+  displayTerm: string;
+  displayReading: string;
+  wkLevel: number | string;
+  levelLabel: string;
+  kind: 'exception' | 'rare_reading';
+  status: 'removed' | 'kept_only_kanji';
+  soleKanjiReasons: string[];
+  kanjis: string[];
+  vocabCount: number;
+  words: { w: string; r: string; g: string }[];
+}
+
+export interface ExceptionsAnalyticsData {
+  exceptions: ExceptionAnalyticsItem[];
+  rareReadings: ExceptionAnalyticsItem[];
+  mergedPairs: MergedPairCardRecord[];
+  counts: {
+    exceptionsTotal: number;
+    exceptionsRemoved: number;
+    exceptionsKept: number;
+    rareTotal: number;
+    rareRemoved: number;
+    rareKept: number;
+    pairsMergedCount: number;
+    totalCardsSaved: number;
+  };
+}
+
+let cachedExceptionsAnalytics: ExceptionsAnalyticsData | null = null;
+
+export function getExceptionsAnalytics(): ExceptionsAnalyticsData {
+  if (cachedExceptionsAnalytics) return cachedExceptionsAnalytics;
+
+  const mapRecord = (
+    raw: ExceptionRecordRaw | RareReadingRecordRaw,
+    kind: 'exception' | 'rare_reading'
+  ): ExceptionAnalyticsItem => {
+    const { acc, status, soleKanjiReasons } = raw;
+    return {
+      id: acc.id,
+      displayTerm: acc.displayTerm,
+      displayReading: acc.displayReading,
+      wkLevel: acc.wkLevel,
+      levelLabel: getLevelLabel(acc.wkLevel),
+      kind,
+      status,
+      soleKanjiReasons,
+      kanjis: Array.from(acc.displayTerm).filter((ch) => KANJI_CHAR_REGEX.test(ch)),
+      vocabCount: acc.vocabs.length,
+      words: acc.vocabs.map((v) => ({
+        w: v.w,
+        r: katakanaToHiragana(v.r),
+        g: v.g,
+      })),
+    };
+  };
+
+  const sortItems = (a: ExceptionAnalyticsItem, b: ExceptionAnalyticsItem) =>
+    getCatalogLevelSortRank(a.wkLevel) - getCatalogLevelSortRank(b.wkLevel) ||
+    a.displayTerm.localeCompare(b.displayTerm, 'ja') ||
+    a.displayReading.localeCompare(b.displayReading, 'ja');
+
+  const exceptions = RAW_EXCEPTION_RECORDS.map((r) => mapRecord(r, 'exception')).sort(sortItems);
+  const rareReadings = RAW_RARE_READING_RECORDS.map((r) => mapRecord(r, 'rare_reading')).sort(
+    sortItems
+  );
+
+  const exceptionsRemoved = exceptions.filter((e) => e.status === 'removed').length;
+  const exceptionsKept = exceptions.length - exceptionsRemoved;
+  const rareRemoved = rareReadings.filter((r) => r.status === 'removed').length;
+  const rareKept = rareReadings.length - rareRemoved;
+  const pairsSaved = MERGED_PAIR_RECORDS.reduce(
+    (sum, p) => sum + Math.max(0, p.replacedCardIds.length - 1),
+    0
+  );
+
+  cachedExceptionsAnalytics = {
+    exceptions,
+    rareReadings,
+    mergedPairs: MERGED_PAIR_RECORDS,
+    counts: {
+      exceptionsTotal: exceptions.length,
+      exceptionsRemoved,
+      exceptionsKept,
+      rareTotal: rareReadings.length,
+      rareRemoved,
+      rareKept,
+      pairsMergedCount: MERGED_PAIR_RECORDS.length,
+      totalCardsSaved: exceptionsRemoved + rareRemoved + pairsSaved,
+    },
+  };
+
+  return cachedExceptionsAnalytics;
 }
 
 export interface SentenceSourceSummary {

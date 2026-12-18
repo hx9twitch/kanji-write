@@ -82,7 +82,11 @@ function getDb(): DatabaseSync {
       next_review_at INTEGER NOT NULL,
       last_reviewed_at INTEGER,
       correct_count INTEGER NOT NULL DEFAULT 0,
-      incorrect_count INTEGER NOT NULL DEFAULT 0
+      incorrect_count INTEGER NOT NULL DEFAULT 0,
+      unlocked_readings_json TEXT,
+      paused_readings_json TEXT,
+      focused_reading TEXT,
+      focus_until_stage TEXT
     );
 
     CREATE TABLE IF NOT EXISTS study_queues (
@@ -104,6 +108,25 @@ function getDb(): DatabaseSync {
       incorrect_card_ids_json TEXT NOT NULL
     );
   `);
+
+  // Migrate existing SQLite databases missing multi-reading columns on srs_cards
+  const existingCols = new Set(
+    (db.prepare('PRAGMA table_info(srs_cards)').all() as Array<{ name: string }>).map(
+      (c) => c.name
+    )
+  );
+  if (!existingCols.has('unlocked_readings_json')) {
+    db.exec('ALTER TABLE srs_cards ADD COLUMN unlocked_readings_json TEXT');
+  }
+  if (!existingCols.has('paused_readings_json')) {
+    db.exec('ALTER TABLE srs_cards ADD COLUMN paused_readings_json TEXT');
+  }
+  if (!existingCols.has('focused_reading')) {
+    db.exec('ALTER TABLE srs_cards ADD COLUMN focused_reading TEXT');
+  }
+  if (!existingCols.has('focus_until_stage')) {
+    db.exec('ALTER TABLE srs_cards ADD COLUMN focus_until_stage TEXT');
+  }
 
   dbInstance = db;
   return db;
@@ -236,6 +259,17 @@ export function sanitizeSessionPayload(raw: unknown): DbSessionPayload {
       if (!id || id.length > 128) continue;
       if (typeof entry.stage !== 'string' || !VALID_STAGES.has(entry.stage as SRSStage)) continue;
 
+      const unlockedReadings = asStringArray(entry.unlockedReadings);
+      const pausedReadings = asStringArray(entry.pausedReadings);
+      const focusedReading =
+        typeof entry.focusedReading === 'string' && entry.focusedReading.length > 0
+          ? entry.focusedReading
+          : null;
+      const focusUntilStage =
+        typeof entry.focusUntilStage === 'string' && VALID_STAGES.has(entry.focusUntilStage as SRSStage)
+          ? (entry.focusUntilStage as SRSStage)
+          : null;
+
       srsById[id] = {
         id,
         stage: entry.stage as SRSStage,
@@ -244,6 +278,10 @@ export function sanitizeSessionPayload(raw: unknown): DbSessionPayload {
         lastReviewedAt: asNullableTimestamp(entry.lastReviewedAt),
         correctCount: asFiniteInt(entry.correctCount, 0, 0),
         incorrectCount: asFiniteInt(entry.incorrectCount, 0, 0),
+        unlockedReadings: unlockedReadings.length > 0 ? unlockedReadings : undefined,
+        pausedReadings: pausedReadings.length > 0 ? pausedReadings : undefined,
+        focusedReading,
+        focusUntilStage,
       };
     }
   }
@@ -311,7 +349,7 @@ export function readFullState(): DbFullState {
 
   const srsRows = db
     .prepare(
-      'SELECT id, stage, completed_at, next_review_at, last_reviewed_at, correct_count, incorrect_count FROM srs_cards'
+      'SELECT id, stage, completed_at, next_review_at, last_reviewed_at, correct_count, incorrect_count, unlocked_readings_json, paused_readings_json, focused_reading, focus_until_stage FROM srs_cards'
     )
     .all() as Array<{
     id: string;
@@ -321,11 +359,36 @@ export function readFullState(): DbFullState {
     last_reviewed_at: number | null;
     correct_count: number;
     incorrect_count: number;
+    unlocked_readings_json: string | null;
+    paused_readings_json: string | null;
+    focused_reading: string | null;
+    focus_until_stage: string | null;
   }>;
 
   const srsById: Record<string, SRSCardState> = {};
   for (const row of srsRows) {
     if (!VALID_STAGES.has(row.stage as SRSStage)) continue;
+    let unlockedReadings: string[] = [];
+    let pausedReadings: string[] = [];
+    try {
+      if (row.unlocked_readings_json) {
+        unlockedReadings = asStringArray(JSON.parse(row.unlocked_readings_json));
+      }
+    } catch {
+      unlockedReadings = [];
+    }
+    try {
+      if (row.paused_readings_json) {
+        pausedReadings = asStringArray(JSON.parse(row.paused_readings_json));
+      }
+    } catch {
+      pausedReadings = [];
+    }
+    const focusUntilStage =
+      row.focus_until_stage && VALID_STAGES.has(row.focus_until_stage as SRSStage)
+        ? (row.focus_until_stage as SRSStage)
+        : null;
+
     srsById[row.id] = {
       id: row.id,
       stage: row.stage as SRSStage,
@@ -334,6 +397,10 @@ export function readFullState(): DbFullState {
       lastReviewedAt: row.last_reviewed_at,
       correctCount: row.correct_count,
       incorrectCount: row.incorrect_count,
+      unlockedReadings: unlockedReadings.length > 0 ? unlockedReadings : undefined,
+      pausedReadings: pausedReadings.length > 0 ? pausedReadings : undefined,
+      focusedReading: row.focused_reading ?? null,
+      focusUntilStage,
     };
   }
 
@@ -441,7 +508,7 @@ function writeSessionInsideTx(db: DatabaseSync, payload: DbSessionPayload): void
 
   db.exec('DELETE FROM srs_cards');
   const insertSrs = db.prepare(
-    'INSERT INTO srs_cards (id, stage, completed_at, next_review_at, last_reviewed_at, correct_count, incorrect_count) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    'INSERT INTO srs_cards (id, stage, completed_at, next_review_at, last_reviewed_at, correct_count, incorrect_count, unlocked_readings_json, paused_readings_json, focused_reading, focus_until_stage) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
   );
   for (const srs of Object.values(payload.srsById)) {
     insertSrs.run(
@@ -451,7 +518,13 @@ function writeSessionInsideTx(db: DatabaseSync, payload: DbSessionPayload): void
       srs.nextReviewAt,
       srs.lastReviewedAt,
       srs.correctCount,
-      srs.incorrectCount
+      srs.incorrectCount,
+      srs.unlockedReadings ? JSON.stringify(srs.unlockedReadings) : null,
+      srs.pausedReadings && srs.pausedReadings.length > 0
+        ? JSON.stringify(srs.pausedReadings)
+        : null,
+      srs.focusedReading ?? null,
+      srs.focusUntilStage ?? null
     );
   }
 

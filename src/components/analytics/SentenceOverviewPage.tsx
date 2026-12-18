@@ -1,7 +1,7 @@
 import { ArrowRight } from 'lucide-react';
 import { SentenceAnalyticsData } from '../../utils/datasetBuilder';
 
-export type AnalyticsSubPage = 'overview' | 'overlap' | 'gaps' | 'kanji';
+export type AnalyticsSubPage = 'overview' | 'overlap' | 'gaps' | 'kanji' | 'exceptions';
 
 interface SentenceOverviewPageProps {
   data: SentenceAnalyticsData;

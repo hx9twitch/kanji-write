@@ -80,19 +80,97 @@ function getStageIntervalMs(stage: SRSStage): number {
 }
 
 /**
- * Graduates a kanji reading card out of Learning Mode and schedules its first
- * review at Beginner 1 (4 hours later). It will NOT be ready for review until
- * `nextReviewAt <= now`.
+ * Graduates a kanji reading card out of Learning Mode into its canonical SRS card
+ * at Beginner 1 (4 hours later).
+ *
+ * When unlocking a new reading for a kanji already in SRS:
+ * - Resets the kanji's SRS back to Beginner 1.
+ * - If the original card was Intermediate 1 or higher, pauses all prior readings
+ *   until the kanji returns to Intermediate 1.
+ * - If the original card was Beginner (1-4), tests only the new reading through
+ *   Beginner 2, then returns to randomization at Beginner 3.
  */
-export function graduateFromLearningToQueue(id: string, now = Date.now()): SRSCardState {
+export function graduateFromLearningToQueue(
+  canonicalId: string,
+  now = Date.now(),
+  existing?: SRSCardState,
+  unlockedReading?: string
+): SRSCardState {
+  if (!existing) {
+    return {
+      id: canonicalId,
+      stage: 'beginner_1',
+      completedAt: now,
+      nextReviewAt: now + 4 * HOUR_MS,
+      lastReviewedAt: now,
+      correctCount: 1,
+      incorrectCount: 0,
+      unlockedReadings: unlockedReading ? [unlockedReading] : undefined,
+      pausedReadings: [],
+      focusedReading: null,
+      focusUntilStage: null,
+    };
+  }
+
+  const prevReadings = existing.unlockedReadings ?? [];
+  const nextReadings =
+    unlockedReading && !prevReadings.includes(unlockedReading)
+      ? [...prevReadings, unlockedReading]
+      : [...prevReadings];
+
+  // Re-learning a reading that was already unlocked leaves existing unlock/pause set intact
+  if (!unlockedReading || prevReadings.includes(unlockedReading)) {
+    return {
+      ...existing,
+      id: canonicalId,
+      stage: 'beginner_1',
+      completedAt: now,
+      nextReviewAt: now + 4 * HOUR_MS,
+      lastReviewedAt: now,
+      correctCount: existing.correctCount + 1,
+      unlockedReadings: nextReadings.length > 0 ? nextReadings : undefined,
+    };
+  }
+
+  const wasIntermediateOrHigher =
+    SRS_STAGE_ORDER[existing.stage] >= SRS_STAGE_ORDER['intermediate_1'];
+
+  if (wasIntermediateOrHigher) {
+    // Pause all prior readings until the kanji returns to Intermediate 1
+    const paused = Array.from(
+      new Set([...(existing.pausedReadings ?? []), ...prevReadings])
+    ).filter((r) => r !== unlockedReading);
+
+    return {
+      ...existing,
+      id: canonicalId,
+      stage: 'beginner_1',
+      completedAt: now,
+      nextReviewAt: now + 4 * HOUR_MS,
+      lastReviewedAt: now,
+      correctCount: existing.correctCount + 1,
+      unlockedReadings: nextReadings,
+      pausedReadings: paused,
+      focusedReading: unlockedReading,
+      focusUntilStage: 'intermediate_1',
+    };
+  }
+
+  // Original card was Beginner (or Learn): focus new reading through Beginner 2, then randomize at Beginner 3
+  const preservedPaused = (existing.pausedReadings ?? []).filter((r) => r !== unlockedReading);
   return {
-    id,
+    ...existing,
+    id: canonicalId,
     stage: 'beginner_1',
     completedAt: now,
     nextReviewAt: now + 4 * HOUR_MS,
     lastReviewedAt: now,
-    correctCount: 1,
-    incorrectCount: 0,
+    correctCount: existing.correctCount + 1,
+    unlockedReadings: nextReadings,
+    pausedReadings: preservedPaused,
+    focusedReading: unlockedReading,
+    focusUntilStage:
+      existing.focusUntilStage === 'intermediate_1' ? 'intermediate_1' : 'beginner_3',
   };
 }
 
@@ -190,6 +268,24 @@ export function computeNextSRSState(
   }
 
   const { stage, intervalMs } = getNextStageOnCorrect(current.stage);
+
+  // Resume randomization / unpause readings once the target stage is reached
+  let nextPaused = current.pausedReadings;
+  let nextFocused = current.focusedReading ?? null;
+  let nextFocusUntil = current.focusUntilStage ?? null;
+
+  if (SRS_STAGE_ORDER[stage] >= SRS_STAGE_ORDER['intermediate_1']) {
+    nextPaused = [];
+    nextFocused = null;
+    nextFocusUntil = null;
+  } else if (
+    nextFocusUntil === 'beginner_3' &&
+    SRS_STAGE_ORDER[stage] >= SRS_STAGE_ORDER['beginner_3']
+  ) {
+    nextFocused = null;
+    nextFocusUntil = null;
+  }
+
   if (stage === 'mastered') {
     return {
       ...current,
@@ -198,6 +294,9 @@ export function computeNextSRSState(
       nextReviewAt: Number.MAX_SAFE_INTEGER,
       lastReviewedAt: now,
       correctCount: current.correctCount + 1,
+      pausedReadings: nextPaused,
+      focusedReading: nextFocused,
+      focusUntilStage: nextFocusUntil,
     };
   }
 
@@ -208,6 +307,9 @@ export function computeNextSRSState(
     nextReviewAt: now + intervalMs,
     lastReviewedAt: now,
     correctCount: current.correctCount + 1,
+    pausedReadings: nextPaused,
+    focusedReading: nextFocused,
+    focusUntilStage: nextFocusUntil,
   };
 }
 

@@ -1,5 +1,5 @@
 import { SentenceSegment, SentenceUnit } from '../types/flashcard';
-import { ensureSegmentUnits } from '../utils/datasetBuilder';
+import { DIGIT_TO_KANJI_NUMERAL, ensureSegmentUnits } from '../utils/datasetBuilder';
 
 interface VerticalSentenceProps {
   segments: SentenceSegment[];
@@ -26,10 +26,23 @@ function getTestedUnitMask(
     return exactMatches;
   }
 
-  const activeKanji = activeCardId.split('・')[0];
-  const charMatches = units.map((u) => u.isKanji && u.text === activeKanji);
+  const activeTerm = activeCardId.split('・')[0];
+  const activeKanjiChars = Array.from(activeTerm).filter((ch) =>
+    /[\u4e00-\u9faf\u3400-\u4dbf]/.test(ch)
+  );
+  const activeKanjiSet = new Set(activeKanjiChars);
+  const charMatches = units.map((u) => u.isKanji && activeKanjiSet.has(u.text));
   if (charMatches.some(Boolean)) {
     return charMatches;
+  }
+
+  if (activeKanjiChars.length === 1) {
+    const digitMatches = units.map(
+      (u) => !u.isKanji && DIGIT_TO_KANJI_NUMERAL[u.text] === activeTerm
+    );
+    if (digitMatches.some(Boolean)) {
+      return digitMatches;
+    }
   }
 
   return units.map(() => true);
@@ -49,7 +62,7 @@ export function VerticalSentence({
     <div
       lang="ja"
       aria-label={segments.map((s) => (s.isTarget ? s.reading ?? s.text : s.text)).join('')}
-      className="jp-vertical select-text text-slate-700 text-2xl sm:text-3xl lg:text-[32px] xl:text-[36px] font-normal leading-[2.05] tracking-[0.07em] h-full max-h-full w-fit pr-7 sm:pr-9 pl-2"
+      className="jp-vertical relative z-40 select-text text-slate-700 text-2xl sm:text-3xl lg:text-[32px] xl:text-[36px] font-normal leading-[2.05] tracking-[0.07em] h-full max-h-full pr-7 sm:pr-9 pl-2"
     >
       {segments.map((segment, segIdx) => {
         const units = ensureSegmentUnits(segment);

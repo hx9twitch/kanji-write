@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { motion } from 'motion/react';
 import { getKanjiVGStrokeData, KanjiStrokeNumber } from '../utils/kanjivgStrokes';
 import { SentenceUnit } from '../types/flashcard';
-import { WK_KANJI } from '../utils/datasetBuilder';
+import { DIGIT_TO_KANJI_NUMERAL, WK_KANJI } from '../utils/datasetBuilder';
 
 interface AnimatedKanjiWordProps {
   displayTerm: string;
@@ -186,24 +186,54 @@ export function AnimatedKanjiWord({
   replayCount,
   showStrokeNumbers,
 }: AnimatedKanjiWordProps) {
-  const kanjiCount = useMemo(
-    () => targetUnits.filter((u) => u.isKanji).length,
-    [targetUnits]
+  const activeKanjiTerm = activeCardId.split('・')[0];
+  const activeKanjiChars = useMemo(
+    () => Array.from(activeKanjiTerm).filter((ch) => /[\u4e00-\u9faf\u3400-\u4dbf]/.test(ch)),
+    [activeKanjiTerm]
   );
+  const activeKanjiSet = useMemo(() => new Set(activeKanjiChars), [activeKanjiChars]);
 
-  // When target word contains multiple kanji (and card isn't an irregular multi-kanji pair),
-  // display all kanji of that word sequentially in word order.
-  const isMultiKanjiVocab = !isIrregularActive && kanjiCount >= 2;
+  // For regular (non-irregular) cards, render the full target word (including okurigana/suffixes
+  // like 一つ, 二つ, 大きい, ５日, ６月) whenever targetUnits includes the tested kanji or numeral.
+  const useTargetUnits = useMemo(() => {
+    if (isIrregularActive || targetUnits.length === 0) return false;
+    return targetUnits.some(
+      (u) =>
+        (u.isKanji && (u.cardId === activeCardId || activeKanjiSet.has(u.text))) ||
+        (!u.isKanji &&
+          activeKanjiChars.length === 1 &&
+          DIGIT_TO_KANJI_NUMERAL[u.text] === activeKanjiTerm)
+    );
+  }, [isIrregularActive, targetUnits, activeCardId, activeKanjiSet, activeKanjiChars, activeKanjiTerm]);
 
   const displayItems = useMemo(() => {
-    if (isMultiKanjiVocab) {
+    if (useTargetUnits) {
       const hasExactTested = targetUnits.some((u) => u.isKanji && u.cardId === activeCardId);
-      const activeKanjiChar = activeCardId.split('・')[0];
+      const hasCharTested = targetUnits.some((u) => u.isKanji && activeKanjiSet.has(u.text));
 
       return targetUnits.map((unit, idx) => {
+        const isNumeralMatch =
+          !unit.isKanji &&
+          !hasExactTested &&
+          !hasCharTested &&
+          activeKanjiChars.length === 1 &&
+          DIGIT_TO_KANJI_NUMERAL[unit.text] === activeKanjiTerm;
+
+        if (isNumeralMatch) {
+          return {
+            idx,
+            text: activeKanjiTerm,
+            reading: unit.reading,
+            isKanji: true,
+            isTested: true,
+            shouldHideInitially: false,
+            isCurrentlyHidden: false,
+          };
+        }
+
         const isTested =
           unit.isKanji &&
-          (hasExactTested ? unit.cardId === activeCardId : unit.text === activeKanjiChar);
+          (hasExactTested ? unit.cardId === activeCardId : activeKanjiSet.has(unit.text));
         const shouldHideInitially =
           unit.isKanji &&
           !isTested &&
@@ -222,7 +252,7 @@ export function AnimatedKanjiWord({
       });
     }
 
-    // Single-kanji card or irregular compound (e.g. 山・やま or 今日・きょう)
+    // Irregular compound (e.g. 今日・きょう, 一日・ついたち) or pure-kana fallback sentence
     const chars = Array.from(displayTerm);
     return chars.map((ch, idx) => ({
       idx,
@@ -234,9 +264,12 @@ export function AnimatedKanjiWord({
       isCurrentlyHidden: false,
     }));
   }, [
-    isMultiKanjiVocab,
+    useTargetUnits,
     targetUnits,
     activeCardId,
+    activeKanjiTerm,
+    activeKanjiChars,
+    activeKanjiSet,
     otherReviewCardIds,
     revealedKanjiIndices,
     displayTerm,
@@ -256,7 +289,7 @@ export function AnimatedKanjiWord({
     <div
       lang="ja"
       aria-label={
-        isMultiKanjiVocab
+        useTargetUnits
           ? `${displayItems.map((d) => d.text).join('')}・${displayItems.map((d) => d.reading).join('')}`
           : `${displayTerm}・${displayReading}`
       }
@@ -331,7 +364,7 @@ export function AnimatedKanjiWord({
         style={{ fontFamily: 'var(--font-serif-jp)' }}
         className="text-3xl sm:text-4xl lg:text-[42px] font-semibold text-slate-800 leading-tight text-center"
       >
-        {isMultiKanjiVocab
+        {useTargetUnits
           ? displayItems.map((item) =>
               item.isTested ? (
                 <strong key={`r-${item.idx}`} className="font-bold text-slate-950">

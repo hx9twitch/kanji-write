@@ -10,7 +10,7 @@ interface KanjiPatternsPageProps {
   onOpenKanjiInDictionary: (kanji: string) => void;
 }
 
-type PatternTab = 'exclusive' | 'mixed';
+type PatternTab = 'exclusive' | 'mixed' | 'dependent';
 type ExclusiveFilter = 'all' | 'pair' | 'single';
 type LevelGroupFilter = 'all' | 'wk' | 'extra' | 'bunpro' | 'missing';
 
@@ -62,13 +62,16 @@ export function KanjiPatternsPage({ onOpenKanjiInDictionary }: KanjiPatternsPage
     const q = searchQuery.trim().toLowerCase();
     return analytics.exclusiveSinglesAndPairs.filter((item) => {
       if (exclusiveFilter !== 'all' && item.kind !== exclusiveFilter) return false;
-      if (!matchesLevelFilter(item.word, levelFilter)) return false;
+      const itemWords = item.words.length > 0 ? item.words : [item.word];
+      if (!itemWords.some((w) => matchesLevelFilter(w, levelFilter))) return false;
       if (!q) return true;
       return (
-        item.word.w.toLowerCase().includes(q) ||
-        item.word.r.toLowerCase().includes(q) ||
-        item.word.g.toLowerCase().includes(q) ||
-        item.kanjis.some((k) => k === q)
+        itemWords.some(
+          (w) =>
+            w.w.toLowerCase().includes(q) ||
+            w.r.toLowerCase().includes(q) ||
+            w.g.toLowerCase().includes(q)
+        ) || item.kanjis.some((k) => k === q)
       );
     });
   }, [analytics.exclusiveSinglesAndPairs, exclusiveFilter, levelFilter, searchQuery]);
@@ -87,6 +90,24 @@ export function KanjiPatternsPage({ onOpenKanjiInDictionary }: KanjiPatternsPage
       );
     });
   }, [analytics.uniqueKanjiWithSharedOthers, levelFilter, searchQuery]);
+
+  const filteredDependent = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return analytics.oneSidedDependencies.filter((item) => {
+      if (!item.words.some((w) => matchesLevelFilter(w, levelFilter))) return false;
+      if (!q) return true;
+      return (
+        item.kanji === q ||
+        item.words.some(
+          (w) =>
+            w.w.toLowerCase().includes(q) ||
+            w.r.toLowerCase().includes(q) ||
+            w.g.toLowerCase().includes(q)
+        ) ||
+        item.requiredPartners.some((p) => p.kanji === q)
+      );
+    });
+  }, [analytics.oneSidedDependencies, levelFilter, searchQuery]);
 
   return (
     <div className="space-y-6">
@@ -110,13 +131,15 @@ export function KanjiPatternsPage({ onOpenKanjiInDictionary }: KanjiPatternsPage
           <span>{singlesCount} exclusive singles</span>
           <span aria-hidden="true">·</span>
           <span>{analytics.uniqueKanjiWithSharedOthers.length} mixed single-word</span>
+          <span aria-hidden="true">·</span>
+          <span>{analytics.oneSidedDependencies.length} one-sided multi-word</span>
         </div>
       </div>
 
       {/* Tabs + Filters Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
             <button
               type="button"
               onClick={() => setActiveTab('exclusive')}
@@ -137,7 +160,18 @@ export function KanjiPatternsPage({ onOpenKanjiInDictionary }: KanjiPatternsPage
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Single-Word Kanji + Shared Others ({analytics.uniqueKanjiWithSharedOthers.length})
+              Single-Word + Shared ({analytics.uniqueKanjiWithSharedOthers.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('dependent')}
+              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap tabular-nums ${
+                activeTab === 'dependent'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              One-Sided Multi-Word ({analytics.oneSidedDependencies.length})
             </button>
           </div>
 
@@ -222,8 +256,9 @@ export function KanjiPatternsPage({ onOpenKanjiInDictionary }: KanjiPatternsPage
       {activeTab === 'exclusive' ? (
         <div className="space-y-3">
           <p className="text-xs text-slate-500">
-            Words whose kanji appear exclusively in this single vocabulary entry across the entire
-            dictionary (for example 珈琲, 檸檬, 苺, 綺麗).
+            Kanji that appear exclusively in a single word (for example 珈琲, 檸檬, 苺, 綺麗) or only
+            ever appear paired together across words (for example 岐阜 / 岐阜県, 無沙汰 / ご無沙汰),
+            excluding idioms.
           </p>
 
           {filteredExclusive.length === 0 ? (
@@ -236,6 +271,7 @@ export function KanjiPatternsPage({ onOpenKanjiInDictionary }: KanjiPatternsPage
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
               {filteredExclusive.map((item) => {
                 const levelInfo = formatWordLevels(item.word);
+                const extraWords = item.words.slice(1);
                 return (
                   <div
                     key={item.word.key}
@@ -279,12 +315,49 @@ export function KanjiPatternsPage({ onOpenKanjiInDictionary }: KanjiPatternsPage
                       <p className="text-xs text-slate-700 leading-relaxed line-clamp-2">
                         {item.word.g || '—'}
                       </p>
+
+                      {extraWords.length > 0 && (
+                        <div className="pt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
+                          <span className="text-slate-400">Also in:</span>
+                          {extraWords.map((extra) => {
+                            const extraLevel = formatWordLevels(extra);
+                            return (
+                              <span
+                                key={extra.key}
+                                className="inline-flex items-baseline gap-1 px-1.5 py-0.5 rounded bg-slate-50 border border-slate-200/80"
+                              >
+                                <span
+                                  lang="ja"
+                                  style={{ fontFamily: 'var(--font-serif-jp)' }}
+                                  className="font-medium text-slate-800"
+                                >
+                                  {extra.w}
+                                </span>
+                                <span
+                                  lang="ja"
+                                  style={{ fontFamily: 'var(--font-serif-jp)' }}
+                                  className="text-slate-500"
+                                >
+                                  {extra.r}
+                                </span>
+                                {!extraLevel.isMissing && (
+                                  <span className="font-mono text-[10px] text-slate-400">
+                                    {extraLevel.label}
+                                  </span>
+                                )}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 text-[11px] text-slate-500">
                       <span className="font-mono text-slate-400">
                         {item.kind === 'pair'
-                          ? `Exclusive pair · ${item.kanjis.length} kanji`
+                          ? item.words.length > 1
+                            ? `Exclusive pair · ${item.kanjis.length} kanji · ${item.words.length} words`
+                            : `Exclusive pair · ${item.kanjis.length} kanji`
                           : 'Exclusive single · 1 kanji'}
                       </span>
 
@@ -309,7 +382,7 @@ export function KanjiPatternsPage({ onOpenKanjiInDictionary }: KanjiPatternsPage
             </div>
           )}
         </div>
-      ) : (
+      ) : activeTab === 'mixed' ? (
         <div className="space-y-3">
           <p className="text-xs text-slate-500">
             Kanji that appear in only 1 word, combined inside that word with other kanji that appear
@@ -389,6 +462,119 @@ export function KanjiPatternsPage({ onOpenKanjiInDictionary }: KanjiPatternsPage
                             </span>
                             <span className="text-[11px] font-mono tabular-nums text-slate-400">
                               ({other.totalWords})
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="text-right text-[11px] font-mono tabular-nums whitespace-nowrap">
+                        {levelInfo.isMissing ? (
+                          <span className="inline-flex items-center gap-1 font-semibold text-red-700">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            <span>NOT FOUND</span>
+                          </span>
+                        ) : (
+                          <span className="text-slate-600">{levelInfo.label}</span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <p className="text-xs text-slate-500">
+            Kanji that appear in 2 or more words (often base compound plus 〜する or affix
+            variants), yet never appear without a partner kanji that appears in other words.
+          </p>
+
+          {filteredDependent.length === 0 ? (
+            <div className="py-12 text-center border border-slate-200 rounded-xl bg-slate-50/50">
+              <p className="text-sm font-medium text-slate-700">
+                No one-sided multi-word kanji dependencies match the current filter.
+              </p>
+            </div>
+          ) : (
+            <div className="border border-slate-200 rounded-xl overflow-hidden bg-white">
+              <div className="grid grid-cols-[72px_minmax(220px,1.4fr)_minmax(160px,1fr)_minmax(130px,0.7fr)_130px] gap-4 px-4 py-2.5 bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-500">
+                <span>Dependent</span>
+                <span>All Words Containing Kanji</span>
+                <span>Base Meaning</span>
+                <span>Always With</span>
+                <span className="text-right">Base Level</span>
+              </div>
+
+              <div className="divide-y divide-slate-100">
+                {filteredDependent.map((item) => {
+                  const levelInfo = formatWordLevels(item.primaryWord);
+                  return (
+                    <div
+                      key={item.kanji}
+                      className="grid grid-cols-[72px_minmax(220px,1.4fr)_minmax(160px,1fr)_minmax(130px,0.7fr)_130px] gap-4 px-4 py-3 items-center text-sm hover:bg-slate-50/60 transition-colors"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onOpenKanjiInDictionary(item.kanji)}
+                        title={`Open ${item.kanji} in Dictionary (${item.words.length} words)`}
+                        style={{ fontFamily: 'var(--font-serif-jp)' }}
+                        className="w-10 h-10 rounded-lg border border-slate-200 bg-white hover:border-slate-400 text-xl font-bold text-slate-900 flex items-center justify-center transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                      >
+                        {item.kanji}
+                      </button>
+
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        {item.words.map((w, idx) => (
+                          <span
+                            key={w.key}
+                            className={`inline-flex items-baseline gap-1 px-1.5 py-0.5 rounded border text-xs ${
+                              idx === 0
+                                ? 'bg-slate-100/80 border-slate-300/80'
+                                : 'bg-slate-50 border-slate-200/70'
+                            }`}
+                          >
+                            <span
+                              lang="ja"
+                              style={{ fontFamily: 'var(--font-serif-jp)' }}
+                              className="font-semibold text-slate-900"
+                            >
+                              {w.w}
+                            </span>
+                            <span
+                              lang="ja"
+                              style={{ fontFamily: 'var(--font-serif-jp)' }}
+                              className="text-[11px] text-slate-500"
+                            >
+                              {w.r}
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+
+                      <span className="text-xs text-slate-600 truncate">
+                        {item.primaryWord.g || '—'}
+                      </span>
+
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+                        {item.requiredPartners.map((partner) => (
+                          <button
+                            key={partner.kanji}
+                            type="button"
+                            onClick={() => onOpenKanjiInDictionary(partner.kanji)}
+                            className="inline-flex items-baseline gap-1 text-slate-700 hover:text-slate-900 hover:underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-slate-900"
+                            title={`Open ${partner.kanji} in Dictionary (${partner.totalWords} words)`}
+                          >
+                            <span
+                              lang="ja"
+                              style={{ fontFamily: 'var(--font-serif-jp)' }}
+                              className="font-semibold"
+                            >
+                              {partner.kanji}
+                            </span>
+                            <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                              ({partner.totalWords})
                             </span>
                           </button>
                         ))}

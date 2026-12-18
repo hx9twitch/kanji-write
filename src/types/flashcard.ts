@@ -29,6 +29,10 @@ export interface CardSentence {
   segments: SentenceSegment[];
   translation: TranslationSegment[];
   attribution?: string;
+  /** Canonical reading key this sentence tests (e.g. "にち", "じつ") */
+  sourceReading?: string;
+  /** Canonical per-reading card ID this sentence came from (e.g. "日・にち") */
+  sourceCardId?: string;
 }
 
 export type SRSStage =
@@ -82,6 +86,14 @@ export interface SRSCardState {
   lastReviewedAt: number | null;
   correctCount: number;
   incorrectCount: number;
+  /** Unlocked readings for a canonical kanji SRS card (e.g. ["にち", "じつ"]) */
+  unlockedReadings?: string[];
+  /** Existing readings temporarily paused after unlocking a new reading while Intermediate 1+ */
+  pausedReadings?: string[];
+  /** Newly learned reading currently prioritized in review sentences */
+  focusedReading?: string | null;
+  /** Stage threshold where focus/pause ends and randomization resumes ('beginner_3' | 'intermediate_1') */
+  focusUntilStage?: SRSStage | null;
 }
 
 export type ReviewRating = 'correct' | 'incorrect';

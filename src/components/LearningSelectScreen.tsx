@@ -3,6 +3,7 @@ import { Check, RotateCcw } from 'lucide-react';
 import { FlashcardData, LearningFilter, SRSCardState } from '../types/flashcard';
 import {
   ALL_LEVELS,
+  getCanonicalSrsId,
   getEligibleYojiCards,
   getFlashcardsByLevel,
   getLevelCardCount,
@@ -56,7 +57,7 @@ export function LearningSelectScreen({
   );
 
   const bunproSummaries = useMemo(
-    () => levelSummaries.filter((item) => isBunproLevel(item.level)),
+    () => levelSummaries.filter((item) => isBunproLevel(item.level) && item.count > 0),
     [levelSummaries]
   );
 
@@ -66,7 +67,7 @@ export function LearningSelectScreen({
   );
 
   const wkSummaries = useMemo(
-    () => levelSummaries.filter((item) => isWaniKaniLevel(item.level)),
+    () => levelSummaries.filter((item) => isWaniKaniLevel(item.level) && item.count > 0),
     [levelSummaries]
   );
 
@@ -75,12 +76,22 @@ export function LearningSelectScreen({
     [selectedLevel]
   );
 
+  const isCardLearnedInSrs = (card: FlashcardData): boolean => {
+    const srs = srsById[getCanonicalSrsId(card)] ?? srsById[card.id];
+    if (!srs) return false;
+    return Boolean(
+      card.isIrregular ||
+        !srs.unlockedReadings ||
+        srs.unlockedReadings.includes(card.displayReading)
+    );
+  };
+
   const filteredCards = useMemo(() => {
     if (filter === 'learned') {
-      return levelCards.filter((c) => Boolean(srsById[c.id]));
+      return levelCards.filter((c) => isCardLearnedInSrs(c));
     }
     if (filter === 'not_learned') {
-      return levelCards.filter((c) => !srsById[c.id]);
+      return levelCards.filter((c) => !isCardLearnedInSrs(c));
     }
     return levelCards;
   }, [levelCards, filter, srsById]);
@@ -108,7 +119,7 @@ export function LearningSelectScreen({
     setSelectedIds((prev) => {
       const next = new Set(prev);
       for (const card of levelCards) {
-        if (!srsById[card.id]) {
+        if (!isCardLearnedInSrs(card)) {
           next.add(card.id);
         }
       }
@@ -380,8 +391,26 @@ export function LearningSelectScreen({
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3">
                 {filteredCards.map((card) => {
                   const isSelected = selectedIds.has(card.id);
-                  const srs = srsById[card.id];
-                  const status = srs ? SRS_STAGE_LABELS[srs.stage] : 'Not Learned';
+                  const srs = srsById[getCanonicalSrsId(card)] ?? srsById[card.id];
+                  const isTileLearned = Boolean(
+                    srs &&
+                      (card.isIrregular ||
+                        !srs.unlockedReadings ||
+                        srs.unlockedReadings.includes(card.displayReading))
+                  );
+                  const isPaused = Boolean(
+                    isTileLearned && srs?.pausedReadings?.includes(card.displayReading)
+                  );
+                  const isFocused = Boolean(
+                    isTileLearned && srs?.focusedReading === card.displayReading
+                  );
+                  const status = !isTileLearned
+                    ? 'Not Learned'
+                    : isPaused
+                      ? `Paused · ${SRS_STAGE_LABELS[srs!.stage]}`
+                      : isFocused
+                        ? `Focused · ${SRS_STAGE_LABELS[srs!.stage]}`
+                        : SRS_STAGE_LABELS[srs!.stage];
 
                   return (
                     <div
@@ -424,7 +453,17 @@ export function LearningSelectScreen({
                             isSelected ? 'text-slate-300' : 'text-slate-400'
                           }`}
                         >
-                          <span>{status}</span>
+                          <span
+                            className={
+                              !isSelected && isPaused
+                                ? 'text-amber-600'
+                                : !isSelected && isFocused
+                                  ? 'text-emerald-700 font-semibold'
+                                  : undefined
+                            }
+                          >
+                            {status}
+                          </span>
                           {card.isIrregular && (
                             <>
                               <span aria-hidden="true">·</span>
@@ -434,7 +473,7 @@ export function LearningSelectScreen({
                         </div>
                       </button>
 
-                      {srs && (
+                      {isTileLearned && (
                         <button
                           type="button"
                           onClick={() => setPendingResetCard(card)}

@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight } from 'lucide-react';
 import { AppView } from '../types/flashcard';
-import { getKanjiAnalytics, getSentenceAnalytics } from '../utils/datasetBuilder';
+import {
+  getExceptionsAnalytics,
+  getKanjiAnalytics,
+  getSentenceAnalytics,
+} from '../utils/datasetBuilder';
+import { ExceptionsPage } from './analytics/ExceptionsPage';
 import { KanjiPatternsPage } from './analytics/KanjiPatternsPage';
 import { SentenceGapsPage } from './analytics/SentenceGapsPage';
 import { SentenceOverlapPage } from './analytics/SentenceOverlapPage';
@@ -29,6 +34,7 @@ export function AnalyticsScreen({
 
   const sentenceAnalytics = useMemo(() => getSentenceAnalytics(), []);
   const kanjiAnalytics = useMemo(() => getKanjiAnalytics(), []);
+  const exceptionsAnalytics = useMemo(() => getExceptionsAnalytics(), []);
 
   const subPages = useMemo(
     () => [
@@ -52,11 +58,19 @@ export function AnalyticsScreen({
         label: 'Unique Kanji',
         metric: `${(
           kanjiAnalytics.exclusiveSinglesAndPairs.length +
-          kanjiAnalytics.uniqueKanjiWithSharedOthers.length
+          kanjiAnalytics.uniqueKanjiWithSharedOthers.length +
+          kanjiAnalytics.oneSidedDependencies.length
+        ).toLocaleString()}`,
+      },
+      {
+        id: 'exceptions' as AnalyticsSubPage,
+        label: 'Exceptions',
+        metric: `${(
+          exceptionsAnalytics.counts.exceptionsTotal + exceptionsAnalytics.counts.rareTotal
         ).toLocaleString()}`,
       },
     ],
-    [sentenceAnalytics, kanjiAnalytics]
+    [sentenceAnalytics, kanjiAnalytics, exceptionsAnalytics]
   );
 
   const selectSubPage = (next: AnalyticsSubPage) => {
@@ -151,6 +165,10 @@ export function AnalyticsScreen({
 
             {subPage === 'kanji' && (
               <KanjiPatternsPage onOpenKanjiInDictionary={onOpenKanjiInDictionary} />
+            )}
+
+            {subPage === 'exceptions' && (
+              <ExceptionsPage onOpenKanjiInDictionary={onOpenKanjiInDictionary} />
             )}
 
             {/* Footer Sub-Page Stepper */}

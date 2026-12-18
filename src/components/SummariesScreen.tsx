@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react';
-import { AppView, FlashcardData, SessionSummary } from '../types/flashcard';
-import { getFlashcardById, getLevelLabel } from '../utils/datasetBuilder';
+import { AppView, FlashcardData, SRSCardState, SessionSummary } from '../types/flashcard';
+import { getFlashcardById, getLevelLabel, resolveReviewCard } from '../utils/datasetBuilder';
 
 interface SummariesScreenProps {
   headerLeft: React.ReactNode;
   summaries: SessionSummary[];
   cardsById: Record<string, FlashcardData>;
+  srsById: Record<string, SRSCardState>;
   activeCramQueueIds: Set<string>;
   activeCramQueueCount: number;
   onNavigate: (view: AppView) => void;
@@ -33,15 +34,17 @@ function formatSummaryTimestamp(timestamp: number): string {
 
 function resolveCard(
   id: string,
-  cardsById: Record<string, FlashcardData>
+  cardsById: Record<string, FlashcardData>,
+  srsById: Record<string, SRSCardState>
 ): FlashcardData | null {
-  return getFlashcardById(id) ?? cardsById[id] ?? null;
+  return resolveReviewCard(id, srsById[id], cardsById) ?? getFlashcardById(id) ?? cardsById[id] ?? null;
 }
 
 export function SummariesScreen({
   headerLeft,
   summaries,
   cardsById,
+  srsById,
   activeCramQueueIds,
   activeCramQueueCount,
   onNavigate,
@@ -235,7 +238,7 @@ export function SummariesScreen({
               <div className="space-y-4 pb-6">
                 {filteredSummaries.map((summary) => {
                   const missedCards = summary.incorrectCardIds
-                    .map((id) => resolveCard(id, cardsById))
+                    .map((id) => resolveCard(id, cardsById, srsById))
                     .filter((c): c is FlashcardData => Boolean(c));
 
                   const addableCards = missedCards.filter((c) => !activeCramQueueIds.has(c.id));
@@ -326,7 +329,8 @@ export function SummariesScreen({
                                         {card.displayTerm}
                                       </p>
                                       <p className="text-xs text-slate-600 truncate">
-                                        {card.displayReading}
+                                        {srsById[card.id]?.unlockedReadings?.join('・') ??
+                                          card.displayReading}
                                       </p>
                                     </div>
                                     <span className="text-[11px] font-mono text-slate-400 whitespace-nowrap shrink-0">
