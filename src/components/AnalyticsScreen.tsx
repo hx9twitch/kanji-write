@@ -3,11 +3,15 @@ import { ArrowLeft, ArrowRight } from 'lucide-react';
 import { AppView } from '../types/flashcard';
 import {
   getExceptionsAnalytics,
+  getJoyoAnalytics,
   getKanjiAnalytics,
+  getReadingCoverageAnalytics,
   getSentenceAnalytics,
 } from '../utils/datasetBuilder';
 import { ExceptionsPage } from './analytics/ExceptionsPage';
+import { JoyoGapPage } from './analytics/JoyoGapPage';
 import { KanjiPatternsPage } from './analytics/KanjiPatternsPage';
+import { ReadingCoveragePage } from './analytics/ReadingCoveragePage';
 import { SentenceGapsPage } from './analytics/SentenceGapsPage';
 import { SentenceOverlapPage } from './analytics/SentenceOverlapPage';
 import { AnalyticsSubPage, SentenceOverviewPage } from './analytics/SentenceOverviewPage';
@@ -34,6 +38,8 @@ export function AnalyticsScreen({
 
   const sentenceAnalytics = useMemo(() => getSentenceAnalytics(), []);
   const kanjiAnalytics = useMemo(() => getKanjiAnalytics(), []);
+  const joyoAnalytics = useMemo(() => getJoyoAnalytics(), []);
+  const readingCoverageAnalytics = useMemo(() => getReadingCoverageAnalytics(), []);
   const exceptionsAnalytics = useMemo(() => getExceptionsAnalytics(), []);
 
   const subPages = useMemo(
@@ -63,6 +69,16 @@ export function AnalyticsScreen({
         ).toLocaleString()}`,
       },
       {
+        id: 'joyo' as AnalyticsSubPage,
+        label: 'Jōyō Gaps',
+        metric: `${joyoAnalytics.missingCount.toLocaleString()}`,
+      },
+      {
+        id: 'readings' as AnalyticsSubPage,
+        label: 'Readings',
+        metric: `${readingCoverageAnalytics.coveragePct.toFixed(1)}%`,
+      },
+      {
         id: 'exceptions' as AnalyticsSubPage,
         label: 'Exceptions',
         metric: `${(
@@ -70,7 +86,13 @@ export function AnalyticsScreen({
         ).toLocaleString()}`,
       },
     ],
-    [sentenceAnalytics, kanjiAnalytics, exceptionsAnalytics]
+    [
+      sentenceAnalytics,
+      kanjiAnalytics,
+      joyoAnalytics,
+      readingCoverageAnalytics,
+      exceptionsAnalytics,
+    ]
   );
 
   const selectSubPage = (next: AnalyticsSubPage) => {
@@ -165,6 +187,20 @@ export function AnalyticsScreen({
 
             {subPage === 'kanji' && (
               <KanjiPatternsPage onOpenKanjiInDictionary={onOpenKanjiInDictionary} />
+            )}
+
+            {subPage === 'joyo' && (
+              <JoyoGapPage
+                data={joyoAnalytics}
+                onOpenKanjiInDictionary={onOpenKanjiInDictionary}
+              />
+            )}
+
+            {subPage === 'readings' && (
+              <ReadingCoveragePage
+                data={readingCoverageAnalytics}
+                onOpenKanjiInDictionary={onOpenKanjiInDictionary}
+              />
             )}
 
             {subPage === 'exceptions' && (

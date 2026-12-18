@@ -7,7 +7,16 @@ interface SentenceOverlapPageProps {
   onOpenKanjiInDictionary: (kanji: string) => void;
 }
 
-type OverlapSourceFilter = 'all' | 'Tatoeba' | 'Wikipedia' | 'Curated';
+type OverlapSourceFilter =
+  | 'all'
+  | 'Tatoeba'
+  | 'Nadeshiko'
+  | 'ImmersionKit'
+  | 'Wiktionary'
+  | 'TED2020'
+  | 'KFTT'
+  | 'Wikipedia'
+  | 'Curated';
 type MinCardsFilter = '2' | '3' | '4' | '6';
 
 const EXACT_KANJI_REGEX = /[\u4e00-\u9faf\u3400-\u4dbf]/;
@@ -293,6 +302,11 @@ export function SentenceOverlapPage({
             >
               <option value="all">All sources</option>
               <option value="Tatoeba">Tatoeba</option>
+              <option value="Nadeshiko">Nadeshiko</option>
+              <option value="ImmersionKit">ImmersionKit</option>
+              <option value="Wiktionary">Wiktionary</option>
+              <option value="TED2020">TED2020</option>
+              <option value="KFTT">KFTT</option>
               <option value="Wikipedia">Wikipedia</option>
               <option value="Curated">Curated</option>
             </select>

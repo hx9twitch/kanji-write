@@ -9,6 +9,7 @@ import {
   getLevelCardCount,
   getLevelLabel,
   isBunproLevel,
+  isJoyoLevel,
   isWaniKaniLevel,
   pickRandomYojiCramCards,
 } from '../utils/datasetBuilder';
@@ -58,6 +59,11 @@ export function LearningSelectScreen({
 
   const bunproSummaries = useMemo(
     () => levelSummaries.filter((item) => isBunproLevel(item.level) && item.count > 0),
+    [levelSummaries]
+  );
+
+  const joyoSummary = useMemo(
+    () => levelSummaries.find((item) => isJoyoLevel(item.level)),
     [levelSummaries]
   );
 
@@ -335,6 +341,35 @@ export function LearningSelectScreen({
                     </button>
                   );
                 })}
+              </div>
+            )}
+
+            {joyoSummary && joyoSummary.count > 0 && (
+              <div className="space-y-1">
+                <div className="px-3 py-1 text-[11px] font-mono font-semibold text-slate-400 uppercase tracking-wider">
+                  Jōyō Supplement
+                </div>
+                <button
+                  key={joyoSummary.level}
+                  type="button"
+                  onClick={() => setSelectedLevel(joyoSummary.level)}
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
+                    joyoSummary.level === selectedLevel
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                  }`}
+                >
+                  <span className="text-xs font-semibold whitespace-nowrap">
+                    {getLevelLabel(joyoSummary.level)}
+                  </span>
+                  <span
+                    className={`text-[11px] font-mono tabular-nums whitespace-nowrap ${
+                      joyoSummary.level === selectedLevel ? 'text-slate-300' : 'text-slate-400'
+                    }`}
+                  >
+                    {joyoSummary.count}
+                  </span>
+                </button>
               </div>
             )}
 

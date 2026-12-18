@@ -56,7 +56,7 @@ const CREDITS: CreditEntry[] = [
     category: 'Sample Sentences & Translations',
     name: 'Tatoeba',
     description:
-      'Provides Japanese example sentences, word-level furigana transcriptions, and paired English translations drawn randomly during study and review.',
+      'Provides Japanese example sentences from both JMdict-linked exports and the full Tatoeba JP–EN corpus, paired with English translations and furigana annotations.',
     links: [
       { label: 'tatoeba.org', url: 'https://tatoeba.org/en/' },
       { label: 'Tatoeba Downloads', url: 'https://tatoeba.org/en/downloads' },
@@ -72,10 +72,37 @@ const CREDITS: CreditEntry[] = [
     ],
   },
   {
+    category: 'Dictionary Example Sentences',
+    name: 'Wiktionary (Kaikki / Wiktextract)',
+    description:
+      'Provides Japanese dictionary example sentences with English translations and ruby furigana extracted from Japanese Wiktionary via Kaikki.org, filling gaps across rare vocabulary and 四字熟語.',
+    links: [
+      { label: 'kaikki.org (Japanese)', url: 'https://kaikki.org/dictionary/Japanese/' },
+      { label: 'en.wiktionary.org', url: 'https://en.wiktionary.org/' },
+    ],
+  },
+  {
+    category: 'Parallel Spoken & Subtitle Corpora',
+    name: 'OPUS TED2020 & ImmersionKit',
+    description:
+      'Supplies natural spoken Japanese–English parallel sentences from TED Talks transcripts (OPUS TED2020) alongside targeted anime/subtitle dialogue from ImmersionKit for everyday expressions and rare gap vocabulary.',
+    links: [
+      { label: 'OPUS TED2020', url: 'https://opus.nlpl.eu/TED2020/en&ja/v1/TED2020' },
+      { label: 'immersionkit.com', url: 'https://www.immersionkit.com/' },
+    ],
+  },
+  {
+    category: 'Bilingual Encyclopedia Corpus',
+    name: 'KFTT (Kyoto Free Translation Task)',
+    description:
+      'Provides human-translated Japanese–English Wikipedia article pairs centered on Kyoto history, culture, places, and classical vocabulary.',
+    links: [{ label: 'phontron.com/kftt', url: 'https://www.phontron.com/kftt/' }],
+  },
+  {
     category: 'Wikipedia Sentence Excerpts',
     name: 'Japanese Wikipedia',
     description:
-      'Provides real-world Japanese sentence excerpts for proper place-name vocabulary and overlapping kanji terms, annotated with furigana (word meaning shown without full-sentence translation).',
+      'Provides real-world Japanese sentence excerpts for proper place names, concrete nouns, and overlapping kanji terms where bilingual example pairs are unavailable.',
     links: [{ label: 'ja.wikipedia.org', url: 'https://ja.wikipedia.org/' }],
   },
 ];

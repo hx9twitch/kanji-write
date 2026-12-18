@@ -7,6 +7,7 @@ import {
   getFlashcardsByLevel,
   getLevelLabel,
   isBunproLevel,
+  isJoyoLevel,
   isWaniKaniLevel,
 } from '../../utils/datasetBuilder';
 
@@ -16,7 +17,7 @@ interface SentenceGapsPageProps {
 }
 
 type GapMode = 'no_real' | 'under_two' | 'under_target';
-type CategoryGroup = 'all' | 'wk' | 'bunpro' | 'other';
+type CategoryGroup = 'all' | 'wk' | 'bunpro' | 'joyo' | 'other';
 
 const EXACT_KANJI_REGEX = /[\u4e00-\u9faf\u3400-\u4dbf]/;
 
@@ -25,6 +26,7 @@ interface GapCardItem {
   categoryLabel: string;
   categoryKey: number | string;
   isBunpro: boolean;
+  isJoyo: boolean;
   isWk: boolean;
   tatoebaCount: number;
   wikiCount: number;
@@ -38,12 +40,18 @@ interface GapCardItem {
   gapKindLabel: string;
 }
 
-function classifyGapKind(card: FlashcardData, isWk: boolean, isBunpro: boolean): string {
+function classifyGapKind(
+  card: FlashcardData,
+  isWk: boolean,
+  isBunpro: boolean,
+  isJoyo: boolean
+): string {
   if (card.isIrregular) return isBunpro ? 'Bunpro Irregular / Compound' : 'Irregular / Compound';
   if (isWk) {
     return typeof card.wkLevel === 'string' ? 'WK Extra Kanji Reading' : 'WK Kanji Reading';
   }
   if (isBunpro) return 'Bunpro Kanji Reading';
+  if (isJoyo) return 'Jōyō Word / Pair';
   return 'Other Kanji / Vocab';
 }
 
@@ -64,6 +72,7 @@ export function SentenceGapsPage({
     for (const lvl of ordered) {
       const categoryLabel = getLevelLabel(lvl);
       const isBunpro = isBunproLevel(lvl);
+      const isJoyo = isJoyoLevel(lvl);
       const isWk = isWaniKaniLevel(lvl);
 
       for (const card of getFlashcardsByLevel(lvl)) {
@@ -83,7 +92,10 @@ export function SentenceGapsPage({
           else if (s.attribution === 'Curated') curatedCount++;
           else if (
             s.attribution === 'Nadeshiko' ||
-            s.attribution === 'ImmersionKit'
+            s.attribution === 'ImmersionKit' ||
+            s.attribution === 'Wiktionary' ||
+            s.attribution === 'TED2020' ||
+            s.attribution === 'KFTT'
           ) {
             tatoebaCount++;
           } else {
@@ -107,6 +119,7 @@ export function SentenceGapsPage({
           categoryLabel,
           categoryKey: lvl,
           isBunpro,
+          isJoyo,
           isWk,
           tatoebaCount,
           wikiCount,
@@ -117,7 +130,7 @@ export function SentenceGapsPage({
           sampleVocabs: Array.from(vocabSet),
           sampleGlosses: Array.from(glossSet),
           kanjis,
-          gapKindLabel: classifyGapKind(card, isWk, isBunpro),
+          gapKindLabel: classifyGapKind(card, isWk, isBunpro, isJoyo),
         });
       }
     }
@@ -196,7 +209,8 @@ export function SentenceGapsPage({
 
       if (categoryGroup === 'wk' && !item.isWk) return false;
       if (categoryGroup === 'bunpro' && !item.isBunpro) return false;
-      if (categoryGroup === 'other' && (item.isWk || item.isBunpro)) return false;
+      if (categoryGroup === 'joyo' && !item.isJoyo) return false;
+      if (categoryGroup === 'other' && (item.isWk || item.isBunpro || item.isJoyo)) return false;
 
       if (selectedLevelFilter !== 'all' && String(item.categoryKey) !== selectedLevelFilter) {
         return false;
@@ -245,7 +259,10 @@ export function SentenceGapsPage({
       orderedLevels.filter((lvl) => {
         if (categoryGroup === 'wk') return isWaniKaniLevel(lvl);
         if (categoryGroup === 'bunpro') return isBunproLevel(lvl);
-        if (categoryGroup === 'other') return !isWaniKaniLevel(lvl) && !isBunproLevel(lvl);
+        if (categoryGroup === 'joyo') return isJoyoLevel(lvl);
+        if (categoryGroup === 'other') {
+          return !isWaniKaniLevel(lvl) && !isBunproLevel(lvl) && !isJoyoLevel(lvl);
+        }
         return true;
       }),
     [orderedLevels, categoryGroup]
@@ -378,6 +395,7 @@ export function SentenceGapsPage({
                 ['all', 'All'],
                 ['wk', 'WaniKani'],
                 ['bunpro', 'Bunpro'],
+                ['joyo', 'Jōyō'],
                 ['other', 'Other'],
               ] as [CategoryGroup, string][]
             ).map(([grp, label]) => (

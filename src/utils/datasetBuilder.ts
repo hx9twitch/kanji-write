@@ -1,11 +1,16 @@
 import wkKanjiRaw from '../data/wkKanji.json';
+import joyoKanjiRaw from '../data/joyoKanji.json';
 import wkBunproVocabRaw from '../data/wkBunproVocab.json';
 import bunproExtraVocabRaw from '../data/bunproExtraVocab.json';
 import yojiVocabRaw from '../data/yojiVocab.json';
+import joyoVocabRaw from '../data/joyoVocab.json';
 import tatoebaPoolRaw from '../data/tatoebaPool.json';
 import yojiTatoebaPoolRaw from '../data/yojiTatoebaPool.json';
 import nadeshikoPoolRaw from '../data/nadeshikoPool.json';
 import immersionKitPoolRaw from '../data/immersionKitPool.json';
+import wiktionaryPoolRaw from '../data/wiktionaryPool.json';
+import tedPoolRaw from '../data/tedPool.json';
+import kfttPoolRaw from '../data/kfttPool.json';
 import wikiPlacePoolRaw from '../data/wikiPlacePool.json';
 import {
   CardSentence,
@@ -43,6 +48,15 @@ export const YOJI_VOCAB: WKBunproVocabEntry[] = (yojiVocabRaw as RawYojiEntry[])
   pos: y.pos,
   g: y.g,
 }));
+export const JOYO_VOCAB: WKBunproVocabEntry[] = (joyoVocabRaw as RawYojiEntry[]).map((y) => ({
+  id: y.id,
+  w: y.w,
+  r: y.r,
+  wk: 'joyo',
+  bv: 0,
+  pos: y.pos,
+  g: y.g,
+}));
 
 // Each entry in tatoebaPoolRaw is [surfaceForm, transcriptionMarkup, englishTranslation]
 type RawTatoebaTuple = [string, string, string];
@@ -54,6 +68,12 @@ const NADESHIKO_POOL: Record<string, RawTatoebaTuple[]> =
   nadeshikoPoolRaw as unknown as Record<string, RawTatoebaTuple[]>;
 const IMMERSIONKIT_POOL: Record<string, RawTatoebaTuple[]> =
   immersionKitPoolRaw as unknown as Record<string, RawTatoebaTuple[]>;
+const WIKTIONARY_POOL: Record<string, RawTatoebaTuple[]> =
+  wiktionaryPoolRaw as unknown as Record<string, RawTatoebaTuple[]>;
+const TED_POOL: Record<string, RawTatoebaTuple[]> =
+  tedPoolRaw as unknown as Record<string, RawTatoebaTuple[]>;
+const KFTT_POOL: Record<string, RawTatoebaTuple[]> =
+  kfttPoolRaw as unknown as Record<string, RawTatoebaTuple[]>;
 const WIKI_PLACE_POOL: Record<string, RawTatoebaTuple[]> =
   wikiPlacePoolRaw as unknown as Record<string, RawTatoebaTuple[]>;
 
@@ -991,6 +1011,63 @@ function buildImmersionKitSentencesForVocab(vocab: WKBunproVocabEntry): CardSent
   });
 }
 
+function buildWiktionarySentencesForVocab(vocab: WKBunproVocabEntry): CardSentence[] {
+  const entries = WIKTIONARY_POOL[vocab.w];
+  if (!entries || entries.length === 0) return [];
+
+  const gloss = cleanGlossForSentence(vocab.g);
+  return entries.map(([surface, trans, eng]) => {
+    const { plain, segments } = parseTatoebaTranscription(trans, surface, vocab.r);
+    return {
+      targetWord: surface,
+      targetReading: vocab.r,
+      gloss,
+      sentence: plain,
+      segments,
+      translation: highlightTargetInEnglish(eng, vocab.g),
+      attribution: 'Wiktionary',
+    };
+  });
+}
+
+function buildTedSentencesForVocab(vocab: WKBunproVocabEntry): CardSentence[] {
+  const entries = TED_POOL[vocab.w];
+  if (!entries || entries.length === 0) return [];
+
+  const gloss = cleanGlossForSentence(vocab.g);
+  return entries.map(([surface, trans, eng]) => {
+    const { plain, segments } = parseTatoebaTranscription(trans, surface, vocab.r);
+    return {
+      targetWord: surface,
+      targetReading: vocab.r,
+      gloss,
+      sentence: plain,
+      segments,
+      translation: highlightTargetInEnglish(eng, vocab.g),
+      attribution: 'TED2020',
+    };
+  });
+}
+
+function buildKfttSentencesForVocab(vocab: WKBunproVocabEntry): CardSentence[] {
+  const entries = KFTT_POOL[vocab.w];
+  if (!entries || entries.length === 0) return [];
+
+  const gloss = cleanGlossForSentence(vocab.g);
+  return entries.map(([surface, trans, eng]) => {
+    const { plain, segments } = parseTatoebaTranscription(trans, surface, vocab.r);
+    return {
+      targetWord: surface,
+      targetReading: vocab.r,
+      gloss,
+      sentence: plain,
+      segments,
+      translation: highlightTargetInEnglish(eng, vocab.g),
+      attribution: 'KFTT',
+    };
+  });
+}
+
 function buildWikiPlaceSentencesForVocab(vocab: WKBunproVocabEntry): CardSentence[] {
   const entries = WIKI_PLACE_POOL[vocab.w];
   if (!entries || entries.length === 0) return [];
@@ -1054,6 +1131,10 @@ export function isBunproLevel(level: number | string): boolean {
   return typeof level === 'string' && /^n[1-5]$/.test(level);
 }
 
+export function isJoyoLevel(level: number | string): boolean {
+  return level === 'joyo';
+}
+
 const DECOMPOSED_LEGACY_CARD_ID_MAP = new Map<string, string>();
 
 function getCatalogLevelSortRank(level: number | string): number {
@@ -1064,6 +1145,7 @@ function getCatalogLevelSortRank(level: number | string): number {
   }
   const bpOrder: Record<string, number> = { n5: 201, n4: 202, n3: 203, n2: 204, n1: 205 };
   if (typeof level === 'string' && bpOrder[level]) return bpOrder[level];
+  if (level === 'joyo') return 250;
   return 300;
 }
 
@@ -1081,7 +1163,7 @@ function buildCatalog(): {
       byLevel.set(`extra_${lvl}`, []);
     }
   }
-  ['n5', 'n4', 'n3', 'n2', 'n1', 'other'].forEach((n) => byLevel.set(n, []));
+  ['n5', 'n4', 'n3', 'n2', 'n1', 'joyo', 'other'].forEach((n) => byLevel.set(n, []));
 
   const wkCardIds = new Set<string>();
   const wkAccById = new Map<string, CardBuilderAccumulator>();
@@ -1431,6 +1513,9 @@ function buildCatalog(): {
     collectUpToForSource(buildTatoebaSentencesForVocab, 5);
     collectUpToForSource(buildNadeshikoSentencesForVocab, 5);
     collectUpToForSource(buildImmersionKitSentencesForVocab, 5);
+    collectUpToForSource(buildWiktionarySentencesForVocab, 5);
+    collectUpToForSource(buildTedSentencesForVocab, 5);
+    collectUpToForSource(buildKfttSentencesForVocab, 5);
     collectUpToForSource(buildWikiPlaceSentencesForVocab, 5);
 
     // 2. If fewer than 2 sentences exist for this item, fall back to AI generated
@@ -1889,6 +1974,29 @@ function buildCatalog(): {
     if (list) list.push(card);
   }
 
+  for (const vocab of JOYO_VOCAB) {
+    const readingHira = katakanaToHiragana(vocab.r);
+    const id = `${vocab.w}・${readingHira}`;
+    const acc: CardBuilderAccumulator = {
+      id,
+      displayTerm: vocab.w,
+      displayReading: readingHira,
+      isIrregular: false,
+      wkLevel: 'joyo',
+      vocabs: [vocab],
+    };
+    const sentences = buildSentencesForAcc(acc);
+    const card: FlashcardData = {
+      id: acc.id,
+      displayTerm: acc.displayTerm,
+      displayReading: acc.displayReading,
+      isIrregular: false,
+      wkLevel: 'joyo',
+      sentences,
+    };
+    byLevel.get('joyo')?.push(card);
+  }
+
   for (const [, list] of byLevel.entries()) {
     list.sort((a, b) => {
       if (a.isIrregular !== b.isIrregular) return Number(a.isIrregular) - Number(b.isIrregular);
@@ -1972,11 +2080,13 @@ export const ALL_LEVELS: (number | string)[] = [
   'n3',
   'n2',
   'n1',
+  'joyo',
   'other',
 ];
 
 export function getLevelLabel(level: number | string): string {
   if (level === 'yoji') return '四字熟語';
+  if (level === 'joyo') return 'Jōyō';
   if (level === 'other') return 'Other Common Words';
   if (typeof level === 'string' && level.startsWith('extra_')) {
     return `WK Extra ${level.slice(6)}`;
@@ -2447,12 +2557,13 @@ function buildDictionaryIndex(): DictionaryIndex {
       return 60 + (parseInt(wkLevel.slice(6), 10) || 60) / 100;
     }
     if (bunproLevel !== null) return 100 + (6 - bunproLevel); // 101 (N5) .. 105 (N1)
+    if (wkLevel === 'joyo') return 150;
     return 999; // NOT FOUND
   };
 
   // 1. Merge and deduplicate all vocabulary entries by w・r
   const wordMap = new Map<string, DictionaryWordEntry>();
-  const allRawVocabs = [...WK_BUNPRO_VOCAB, ...BUNPRO_EXTRA_VOCAB];
+  const allRawVocabs = [...WK_BUNPRO_VOCAB, ...BUNPRO_EXTRA_VOCAB, ...JOYO_VOCAB];
 
   const extractKanjisInWord = (w: string): string[] => {
     const out: string[] = [];
@@ -2475,7 +2586,7 @@ function buildDictionaryIndex(): DictionaryIndex {
     const wkLvl: number | string | null =
       typeof v.wk === 'number' && v.wk >= 1 && v.wk <= 60
         ? v.wk
-        : typeof v.wk === 'string' && v.wk.startsWith('extra_')
+        : typeof v.wk === 'string' && (v.wk.startsWith('extra_') || v.wk === 'joyo')
           ? v.wk
           : null;
     const bpLvl = typeof v.bv === 'number' && v.bv >= 1 && v.bv <= 5 ? v.bv : null;
@@ -3218,6 +3329,7 @@ let cachedSentenceAnalytics: SentenceAnalyticsData | null = null;
 
 function getTierInfo(level: number | string): { key: string; label: string } {
   if (level === 'yoji') return { key: 'yoji', label: '四字熟語 (Yoji)' };
+  if (level === 'joyo') return { key: 'joyo', label: 'Jōyō Section' };
   if (level === 'other') return { key: 'other', label: 'Other Common' };
   if (typeof level === 'string' && level.startsWith('extra_')) {
     return { key: 'wk_extra', label: 'WK Extra 10–60' };
@@ -3299,6 +3411,7 @@ export function getSentenceAnalytics(): SentenceAnalyticsData {
     { key: 'wk_31_60', label: 'WK 31–60' },
     { key: 'wk_extra', label: 'WK Extra 10–60' },
     { key: 'bunpro', label: 'Bunpro N5–N1' },
+    { key: 'joyo', label: 'Jōyō Section' },
     { key: 'other', label: 'Other Common' },
   ];
 
@@ -3329,6 +3442,9 @@ export function getSentenceAnalytics(): SentenceAnalyticsData {
     let tatoebaCount = 0;
     let nadeshikoCount = 0;
     let immersionKitCount = 0;
+    let wiktionaryCount = 0;
+    let tedCount = 0;
+    let kfttCount = 0;
     let wikiCount = 0;
     let curatedCount = 0;
     let aiCount = 0;
@@ -3356,6 +3472,9 @@ export function getSentenceAnalytics(): SentenceAnalyticsData {
         if (attr === 'Tatoeba') tatoebaCount++;
         else if (attr === 'Nadeshiko') nadeshikoCount++;
         else if (attr === 'ImmersionKit') immersionKitCount++;
+        else if (attr === 'Wiktionary') wiktionaryCount++;
+        else if (attr === 'TED2020') tedCount++;
+        else if (attr === 'KFTT') kfttCount++;
         else if (attr === 'Wikipedia') wikiCount++;
         else if (attr === 'Curated') curatedCount++;
 
@@ -3442,6 +3561,9 @@ export function getSentenceAnalytics(): SentenceAnalyticsData {
       curatedCount > 0,
       nadeshikoCount > 0,
       immersionKitCount > 0,
+      wiktionaryCount > 0,
+      tedCount > 0,
+      kfttCount > 0,
     ].filter(Boolean).length;
 
     if (realCount === 0) {
@@ -3589,7 +3711,17 @@ export function getSentenceAnalytics(): SentenceAnalyticsData {
     }
   }
 
-  const SOURCE_ORDER = ['Tatoeba', 'Wikipedia', 'Curated', 'Nadeshiko', 'ImmersionKit', 'AI Generated'];
+  const SOURCE_ORDER = [
+    'Tatoeba',
+    'Nadeshiko',
+    'ImmersionKit',
+    'Wiktionary',
+    'TED2020',
+    'KFTT',
+    'Wikipedia',
+    'Curated',
+    'AI Generated',
+  ];
   const sourceBreakdown: SentenceSourceSummary[] = SOURCE_ORDER.filter((attr) =>
     sourceStatsMap.has(attr)
   ).map((attr) => {
@@ -3647,6 +3779,909 @@ export function getSentenceAnalytics(): SentenceAnalyticsData {
   };
 
   return cachedSentenceAnalytics;
+}
+
+export interface RawJoyoEntry {
+  c: string;
+  g: number;
+  j: number | null;
+  f: number | null;
+  s: number;
+  wk: number | null;
+  on: string[];
+  kun: string[];
+  m: string[];
+}
+
+export type JoyoKanjiStatus = 'active' | 'raw_vocab_only' | 'yoji_only' | 'not_in_vocab';
+
+export interface JoyoKanjiWordRef {
+  w: string;
+  r: string;
+  g: string;
+  levelLabel: string;
+}
+
+export interface JoyoKanjiItem {
+  kanji: string;
+  grade: number;
+  gradeLabel: string;
+  isKyoiku: boolean;
+  jlpt: number | null;
+  freq: number | null;
+  strokes: number;
+  wkKanjiLevel: number | null;
+  onReadings: string[];
+  kunReadings: string[];
+  meanings: string[];
+  status: JoyoKanjiStatus;
+  inCardFronts: boolean;
+  inVocabTargets: boolean;
+  activeCardCount: number;
+  activeCardIds: string[];
+  inDictionary: boolean;
+  sampleRawWords: JoyoKanjiWordRef[];
+  sampleYojiWords: { w: string; r: string; g: string }[];
+}
+
+export interface JoyoNonJoyoItem {
+  kanji: string;
+  activeCardCount: number;
+  activeCardIds: string[];
+  wkKanjiLevel: number;
+  onReadings: string[];
+  kunReadings: string[];
+  meanings: string[];
+  inDictionary: boolean;
+}
+
+export interface JoyoGradeSummary {
+  gradeKey: string;
+  label: string;
+  totalCount: number;
+  coveredCount: number;
+  missingCount: number;
+  coveragePct: number;
+  rawVocabMissing: number;
+  yojiOnlyMissing: number;
+  notInVocabMissing: number;
+}
+
+export interface JoyoAnalyticsData {
+  totalJoyo: number;
+  coveredCount: number;
+  coveredFrontOnlyCount: number;
+  missingCount: number;
+  coveragePct: number;
+  kyoikuTotal: number;
+  kyoikuCovered: number;
+  kyoikuMissing: number;
+  secondaryTotal: number;
+  secondaryCovered: number;
+  secondaryMissing: number;
+  missingBreakdown: {
+    rawVocabOnly: number;
+    yojiOnly: number;
+    notInVocab: number;
+    hasWkLevel: number;
+    jlptN1: number;
+    jlptNone: number;
+  };
+  nonJoyoActiveCount: number;
+  gradeBreakdown: JoyoGradeSummary[];
+  allJoyoItems: JoyoKanjiItem[];
+  missingItems: JoyoKanjiItem[];
+  coveredItems: JoyoKanjiItem[];
+  nonJoyoActiveItems: JoyoNonJoyoItem[];
+}
+
+const JOYO_KANJI_MAP: Record<string, RawJoyoEntry> =
+  joyoKanjiRaw as unknown as Record<string, RawJoyoEntry>;
+
+function getJoyoGradeLabel(grade: number): string {
+  if (grade >= 1 && grade <= 6) return `Grade ${grade}`;
+  return 'Secondary (Jōyō)';
+}
+
+const JOYO_VARIANT_EQUIVALENTS: Record<string, string[]> = {
+  '頰': ['頬'],
+  '塡': ['填'],
+};
+
+let cachedJoyoAnalytics: JoyoAnalyticsData | null = null;
+
+export function getJoyoAnalytics(): JoyoAnalyticsData {
+  if (cachedJoyoAnalytics) return cachedJoyoAnalytics;
+
+  const exactKanjiRe = /[\u4e00-\u9faf\u3400-\u4dbf]/;
+  const frontKanjiSet = new Set<string>();
+  const targetKanjiSet = new Set<string>();
+  const activeCardIdsByKanji = new Map<string, string[]>();
+
+  for (const lvl of ALL_LEVELS) {
+    for (const card of getFlashcardsByLevel(lvl)) {
+      const cardKanjis = new Set<string>();
+      for (const ch of Array.from(card.displayTerm)) {
+        if (exactKanjiRe.test(ch)) {
+          frontKanjiSet.add(ch);
+          cardKanjis.add(ch);
+        }
+      }
+      for (const s of card.sentences) {
+        if (!s.targetWord) continue;
+        for (const ch of Array.from(s.targetWord)) {
+          if (exactKanjiRe.test(ch)) {
+            targetKanjiSet.add(ch);
+            cardKanjis.add(ch);
+          }
+        }
+      }
+      for (const ch of cardKanjis) {
+        const list = activeCardIdsByKanji.get(ch) ?? [];
+        if (!list.includes(card.id)) list.push(card.id);
+        activeCardIdsByKanji.set(ch, list);
+      }
+    }
+  }
+
+  const rawWordsByKanji = new Map<string, JoyoKanjiWordRef[]>();
+  const seenRawWordByKanji = new Map<string, Set<string>>();
+  for (const v of [...WK_BUNPRO_VOCAB, ...BUNPRO_EXTRA_VOCAB, ...JOYO_VOCAB]) {
+    const levelLabel = v.wk ? getLevelLabel(v.wk) : v.bv > 0 ? `Bunpro N${v.bv}` : 'Common';
+    for (const ch of Array.from(v.w)) {
+      if (!exactKanjiRe.test(ch)) continue;
+      let seen = seenRawWordByKanji.get(ch);
+      if (!seen) {
+        seen = new Set<string>();
+        seenRawWordByKanji.set(ch, seen);
+      }
+      const key = `${v.w}・${v.r}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const list = rawWordsByKanji.get(ch) ?? [];
+      list.push({
+        w: v.w,
+        r: katakanaToHiragana(v.r),
+        g: v.g,
+        levelLabel,
+      });
+      rawWordsByKanji.set(ch, list);
+    }
+  }
+
+  const yojiWordsByKanji = new Map<string, { w: string; r: string; g: string }[]>();
+  const seenYojiByKanji = new Map<string, Set<string>>();
+  for (const y of YOJI_VOCAB) {
+    for (const ch of Array.from(y.w)) {
+      if (!exactKanjiRe.test(ch)) continue;
+      let seen = seenYojiByKanji.get(ch);
+      if (!seen) {
+        seen = new Set<string>();
+        seenYojiByKanji.set(ch, seen);
+      }
+      if (seen.has(y.w)) continue;
+      seen.add(y.w);
+      const list = yojiWordsByKanji.get(ch) ?? [];
+      list.push({ w: y.w, r: katakanaToHiragana(y.r), g: y.g });
+      yojiWordsByKanji.set(ch, list);
+    }
+  }
+
+  const GRADE_ORDER = [
+    { key: '1', grade: 1, label: 'Grade 1 (Kyōiku)' },
+    { key: '2', grade: 2, label: 'Grade 2 (Kyōiku)' },
+    { key: '3', grade: 3, label: 'Grade 3 (Kyōiku)' },
+    { key: '4', grade: 4, label: 'Grade 4 (Kyōiku)' },
+    { key: '5', grade: 5, label: 'Grade 5 (Kyōiku)' },
+    { key: '6', grade: 6, label: 'Grade 6 (Kyōiku)' },
+    { key: '8', grade: 8, label: 'Secondary Jōyō' },
+  ];
+
+  const gradeStats = new Map<
+    string,
+    {
+      total: number;
+      covered: number;
+      missing: number;
+      rawVocab: number;
+      yojiOnly: number;
+      notInVocab: number;
+    }
+  >();
+  for (const g of GRADE_ORDER) {
+    gradeStats.set(g.key, {
+      total: 0,
+      covered: 0,
+      missing: 0,
+      rawVocab: 0,
+      yojiOnly: 0,
+      notInVocab: 0,
+    });
+  }
+
+  const allJoyoItems: JoyoKanjiItem[] = [];
+  const missingItems: JoyoKanjiItem[] = [];
+  const coveredItems: JoyoKanjiItem[] = [];
+
+  let coveredFrontOnlyCount = 0;
+  let rawVocabOnly = 0;
+  let yojiOnly = 0;
+  let notInVocab = 0;
+  let hasWkLevel = 0;
+  let jlptN1 = 0;
+  let jlptNone = 0;
+
+  for (const entry of Object.values(JOYO_KANJI_MAP)) {
+    const ch = entry.c;
+    const formsToCheck = [ch, ...(JOYO_VARIANT_EQUIVALENTS[ch] ?? [])];
+    const inCardFronts = formsToCheck.some((f) => frontKanjiSet.has(f));
+    const inVocabTargets = formsToCheck.some((f) => targetKanjiSet.has(f));
+    const isCovered = inCardFronts || inVocabTargets;
+    if (inCardFronts) coveredFrontOnlyCount++;
+
+    const rawWords = formsToCheck.flatMap((f) => rawWordsByKanji.get(f) ?? []);
+    const yojiWords = formsToCheck.flatMap((f) => yojiWordsByKanji.get(f) ?? []);
+
+    let status: JoyoKanjiStatus;
+    if (isCovered) {
+      status = 'active';
+    } else if (rawWords.length > 0) {
+      status = 'raw_vocab_only';
+    } else if (yojiWords.length > 0) {
+      status = 'yoji_only';
+    } else {
+      status = 'not_in_vocab';
+    }
+
+    const activeCardIds = Array.from(
+      new Set(formsToCheck.flatMap((f) => activeCardIdsByKanji.get(f) ?? []))
+    );
+    const inDictionary = formsToCheck.some((f) => getDictionaryKanjiDetail(f) !== null);
+
+    const item: JoyoKanjiItem = {
+      kanji: ch,
+      grade: entry.g,
+      gradeLabel: getJoyoGradeLabel(entry.g),
+      isKyoiku: entry.g >= 1 && entry.g <= 6,
+      jlpt: entry.j,
+      freq: entry.f,
+      strokes: entry.s,
+      wkKanjiLevel: entry.wk,
+      onReadings: entry.on,
+      kunReadings: entry.kun,
+      meanings: entry.m,
+      status,
+      inCardFronts,
+      inVocabTargets,
+      activeCardCount: activeCardIds.length,
+      activeCardIds,
+      inDictionary,
+      sampleRawWords: rawWords.slice(0, 6),
+      sampleYojiWords: yojiWords.slice(0, 6),
+    };
+
+    allJoyoItems.push(item);
+
+    const gRow = gradeStats.get(String(entry.g));
+    if (gRow) {
+      gRow.total++;
+      if (isCovered) {
+        gRow.covered++;
+      } else {
+        gRow.missing++;
+        if (status === 'raw_vocab_only') gRow.rawVocab++;
+        else if (status === 'yoji_only') gRow.yojiOnly++;
+        else gRow.notInVocab++;
+      }
+    }
+
+    if (isCovered) {
+      coveredItems.push(item);
+    } else {
+      missingItems.push(item);
+      if (status === 'raw_vocab_only') rawVocabOnly++;
+      else if (status === 'yoji_only') yojiOnly++;
+      else notInVocab++;
+      if (entry.wk && entry.wk > 0) hasWkLevel++;
+      if (entry.j === 1) jlptN1++;
+      else if (entry.j === null) jlptNone++;
+    }
+  }
+
+  const sortByFreqThenGrade = (a: JoyoKanjiItem, b: JoyoKanjiItem) => {
+    const fA = a.freq ?? Number.MAX_SAFE_INTEGER;
+    const fB = b.freq ?? Number.MAX_SAFE_INTEGER;
+    if (fA !== fB) return fA - fB;
+    if (a.grade !== b.grade) return a.grade - b.grade;
+    if (a.strokes !== b.strokes) return a.strokes - b.strokes;
+    return a.kanji.localeCompare(b.kanji, 'ja');
+  };
+
+  allJoyoItems.sort(sortByFreqThenGrade);
+  missingItems.sort(sortByFreqThenGrade);
+  coveredItems.sort(sortByFreqThenGrade);
+
+  const nonJoyoActiveItems: JoyoNonJoyoItem[] = [];
+  for (const [ch, cardIds] of activeCardIdsByKanji.entries()) {
+    if (JOYO_KANJI_MAP[ch]) continue;
+    const kInfo = WK_KANJI[ch];
+    nonJoyoActiveItems.push({
+      kanji: ch,
+      activeCardCount: cardIds.length,
+      activeCardIds: cardIds,
+      wkKanjiLevel: kInfo?.wk ?? 0,
+      onReadings: kInfo?.on ?? [],
+      kunReadings: kInfo?.kun ?? [],
+      meanings: kInfo?.m ?? [],
+      inDictionary: getDictionaryKanjiDetail(ch) !== null,
+    });
+  }
+  nonJoyoActiveItems.sort((a, b) => {
+    const wkA = a.wkKanjiLevel > 0 ? a.wkKanjiLevel : 999;
+    const wkB = b.wkKanjiLevel > 0 ? b.wkKanjiLevel : 999;
+    if (wkA !== wkB) return wkA - wkB;
+    if (b.activeCardCount !== a.activeCardCount) return b.activeCardCount - a.activeCardCount;
+    return a.kanji.localeCompare(b.kanji, 'ja');
+  });
+
+  const kyoikuGrades = ['1', '2', '3', '4', '5', '6'];
+  let kyoikuTotal = 0;
+  let kyoikuCovered = 0;
+  let kyoikuMissing = 0;
+  for (const k of kyoikuGrades) {
+    const row = gradeStats.get(k)!;
+    kyoikuTotal += row.total;
+    kyoikuCovered += row.covered;
+    kyoikuMissing += row.missing;
+  }
+
+  const secRow = gradeStats.get('8')!;
+  const secondaryTotal = secRow.total;
+  const secondaryCovered = secRow.covered;
+  const secondaryMissing = secRow.missing;
+
+  const gradeBreakdown: JoyoGradeSummary[] = GRADE_ORDER.map((g) => {
+    const row = gradeStats.get(g.key)!;
+    return {
+      gradeKey: g.key,
+      label: g.label,
+      totalCount: row.total,
+      coveredCount: row.covered,
+      missingCount: row.missing,
+      coveragePct: row.total > 0 ? (row.covered / row.total) * 100 : 0,
+      rawVocabMissing: row.rawVocab,
+      yojiOnlyMissing: row.yojiOnly,
+      notInVocabMissing: row.notInVocab,
+    };
+  });
+
+  const totalJoyo = allJoyoItems.length;
+  const coveredCount = coveredItems.length;
+  const missingCount = missingItems.length;
+
+  cachedJoyoAnalytics = {
+    totalJoyo,
+    coveredCount,
+    coveredFrontOnlyCount,
+    missingCount,
+    coveragePct: totalJoyo > 0 ? (coveredCount / totalJoyo) * 100 : 0,
+    kyoikuTotal,
+    kyoikuCovered,
+    kyoikuMissing,
+    secondaryTotal,
+    secondaryCovered,
+    secondaryMissing,
+    missingBreakdown: {
+      rawVocabOnly,
+      yojiOnly,
+      notInVocab,
+      hasWkLevel,
+      jlptN1,
+      jlptNone,
+    },
+    nonJoyoActiveCount: nonJoyoActiveItems.length,
+    gradeBreakdown,
+    allJoyoItems,
+    missingItems,
+    coveredItems,
+    nonJoyoActiveItems,
+  };
+
+  return cachedJoyoAnalytics;
+}
+
+export type ReadingCoverageStatus = 'active' | 'rare_removed' | 'not_covered';
+export type KanjiReadingCompleteness = 'full' | 'partial' | 'none';
+
+export interface KanjiReadingCoverageEntry {
+  stem: string;
+  type: 'on' | 'kun';
+  rawNotations: string[];
+  status: ReadingCoverageStatus;
+  cardId: string | null;
+  levelLabel: string | null;
+  rawVocabCount: number;
+}
+
+export interface KanjiReadingCoverageItem {
+  kanji: string;
+  source: 'wk' | 'bunpro' | 'joyo';
+  tierKey: string;
+  wkLevel: number;
+  sourceLabel: string;
+  meanings: string[];
+  onTotal: number;
+  onActive: number;
+  kunTotal: number;
+  kunActive: number;
+  totalReadings: number;
+  activeReadings: number;
+  rareReadings: number;
+  missingReadings: number;
+  coveragePct: number;
+  completeness: KanjiReadingCompleteness;
+  hasUncoveredInRawVocab: boolean;
+  hasIrregularActiveCard: boolean;
+  inDictionary: boolean;
+  readings: KanjiReadingCoverageEntry[];
+}
+
+export interface FlattenedMissingReadingItem {
+  key: string;
+  kanji: string;
+  source: 'wk' | 'bunpro' | 'joyo';
+  tierKey: string;
+  sourceLabel: string;
+  wkLevel: number;
+  stem: string;
+  type: 'on' | 'kun';
+  rawNotations: string[];
+  status: 'rare_removed' | 'not_covered';
+  rawVocabCount: number;
+  kanjiMeanings: string[];
+  inDictionary: boolean;
+}
+
+export interface ReadingCoverageTierSummary {
+  key: string;
+  label: string;
+  kanjiCount: number;
+  fullKanjiCount: number;
+  partialKanjiCount: number;
+  zeroKanjiCount: number;
+  totalReadings: number;
+  activeReadings: number;
+  rareReadings: number;
+  missingReadings: number;
+  onTotal: number;
+  onActive: number;
+  kunTotal: number;
+  kunActive: number;
+  coveragePct: number;
+}
+
+export interface ReadingCoverageAnalyticsData {
+  totalKanji: number;
+  wkKanjiCount: number;
+  bunproKanjiCount: number;
+  joyoKanjiCount: number;
+  fullCoveredKanji: number;
+  partialCoveredKanji: number;
+  zeroRegularReadingKanji: number;
+  totalReadings: number;
+  activeReadings: number;
+  rareStagedReadings: number;
+  missingReadings: number;
+  uncoveredWithRawVocab: number;
+  coveragePct: number;
+  onTotal: number;
+  onActive: number;
+  onCoveragePct: number;
+  kunTotal: number;
+  kunActive: number;
+  kunCoveragePct: number;
+  tierBreakdown: ReadingCoverageTierSummary[];
+  kanjiItems: KanjiReadingCoverageItem[];
+  missingReadingItems: FlattenedMissingReadingItem[];
+}
+
+function getReadingTierKey(wkLevel: number, isJoyoOnly: boolean): string {
+  if (wkLevel >= 1 && wkLevel <= 10) return 'wk_1_10';
+  if (wkLevel >= 11 && wkLevel <= 20) return 'wk_11_20';
+  if (wkLevel >= 21 && wkLevel <= 30) return 'wk_21_30';
+  if (wkLevel >= 31 && wkLevel <= 40) return 'wk_31_40';
+  if (wkLevel >= 41 && wkLevel <= 50) return 'wk_41_50';
+  if (wkLevel >= 51 && wkLevel <= 60) return 'wk_51_60';
+  return isJoyoOnly ? 'joyo' : 'bunpro';
+}
+
+let cachedReadingCoverageAnalytics: ReadingCoverageAnalyticsData | null = null;
+
+export function getReadingCoverageAnalytics(): ReadingCoverageAnalyticsData {
+  if (cachedReadingCoverageAnalytics) return cachedReadingCoverageAnalytics;
+
+  const exactKanjiRe = /[\u4e00-\u9faf\u3400-\u4dbf]/;
+  const exc = getExceptionsAnalytics();
+
+  // Map (kanji -> readingStem -> { cardId, levelLabel }) for all active cards + merged pairs
+  const activeMap = new Map<string, Map<string, { cardId: string; levelLabel: string }>>();
+  const irregularKanjiSet = new Set<string>();
+  const activeKanjiSet = new Set<string>();
+
+  const registerActive = (kanji: string, reading: string, cardId: string, levelLabel: string) => {
+    let rMap = activeMap.get(kanji);
+    if (!rMap) {
+      rMap = new Map();
+      activeMap.set(kanji, rMap);
+    }
+    if (!rMap.has(reading)) {
+      rMap.set(reading, { cardId, levelLabel });
+    }
+  };
+
+  for (const lvl of ALL_LEVELS) {
+    const lvlLabel = getLevelLabel(lvl);
+    for (const card of getFlashcardsByLevel(lvl)) {
+      const kanjis = Array.from(card.displayTerm).filter((ch) => exactKanjiRe.test(ch));
+      for (const ch of kanjis) activeKanjiSet.add(ch);
+      if (card.isIrregular) {
+        for (const ch of kanjis) irregularKanjiSet.add(ch);
+      } else if (kanjis.length === 1) {
+        registerActive(kanjis[0], katakanaToHiragana(card.displayReading), card.id, lvlLabel);
+      }
+    }
+  }
+
+  for (const pair of exc.mergedPairs) {
+    const pairLevelLabel = getLevelLabel(pair.wkLevel);
+    for (const rid of pair.replacedCardIds) {
+      const [ch, r] = rid.split('・');
+      if (ch && r) {
+        activeKanjiSet.add(ch);
+        registerActive(ch, katakanaToHiragana(r), pair.id, pairLevelLabel);
+      }
+    }
+  }
+
+  // Map rare readings staged in Exceptions backlog
+  const rareRemovedMap = new Map<string, Map<string, { cardId: string; levelLabel: string }>>();
+  for (const item of exc.rareReadings) {
+    if (item.status !== 'removed' || item.kanjis.length !== 1) continue;
+    const ch = item.kanjis[0];
+    const r = katakanaToHiragana(item.displayReading);
+    let rMap = rareRemovedMap.get(ch);
+    if (!rMap) {
+      rMap = new Map();
+      rareRemovedMap.set(ch, rMap);
+    }
+    if (!rMap.has(r)) {
+      rMap.set(r, { cardId: item.id, levelLabel: item.levelLabel });
+    }
+  }
+
+  // Determine best display tier & pre-matched kanji readings from dictionary index
+  const dictIdx = buildDictionaryIndex();
+  const rawVocabReadingCount = new Map<string, Map<string, number>>();
+  const targetKanjis = new Set<string>();
+
+  for (const entry of Object.values(WK_KANJI)) {
+    if (entry.wk > 0) targetKanjis.add(entry.c);
+  }
+  for (const ch of activeKanjiSet) {
+    targetKanjis.add(ch);
+  }
+  for (const v of [...WK_BUNPRO_VOCAB, ...BUNPRO_EXTRA_VOCAB]) {
+    for (const ch of Array.from(v.w)) {
+      if (exactKanjiRe.test(ch)) targetKanjis.add(ch);
+    }
+  }
+  for (const word of dictIdx.allWords) {
+    for (const m of word.kanjiReadings) {
+      if (!m.kanji || !m.reading) continue;
+      let mMap = rawVocabReadingCount.get(m.kanji);
+      if (!mMap) {
+        mMap = new Map();
+        rawVocabReadingCount.set(m.kanji, mMap);
+      }
+      const normReading = katakanaToHiragana(m.reading);
+      mMap.set(normReading, (mMap.get(normReading) ?? 0) + 1);
+    }
+  }
+
+  const TIER_DEFS = [
+    { key: 'wk_1_10', label: 'WaniKani 1–10' },
+    { key: 'wk_11_20', label: 'WaniKani 11–20' },
+    { key: 'wk_21_30', label: 'WaniKani 21–30' },
+    { key: 'wk_31_40', label: 'WaniKani 31–40' },
+    { key: 'wk_41_50', label: 'WaniKani 41–50' },
+    { key: 'wk_51_60', label: 'WaniKani 51–60' },
+    { key: 'bunpro', label: 'Bunpro / Extra (Non-WK)' },
+    { key: 'joyo', label: 'Jōyō Section (Non-WK)' },
+  ];
+
+  const tierMap = new Map<string, ReadingCoverageTierSummary>();
+  for (const t of TIER_DEFS) {
+    tierMap.set(t.key, {
+      key: t.key,
+      label: t.label,
+      kanjiCount: 0,
+      fullKanjiCount: 0,
+      partialKanjiCount: 0,
+      zeroKanjiCount: 0,
+      totalReadings: 0,
+      activeReadings: 0,
+      rareReadings: 0,
+      missingReadings: 0,
+      onTotal: 0,
+      onActive: 0,
+      kunTotal: 0,
+      kunActive: 0,
+      coveragePct: 0,
+    });
+  }
+
+  const kanjiItems: KanjiReadingCoverageItem[] = [];
+  const missingReadingItems: FlattenedMissingReadingItem[] = [];
+
+  let wkKanjiCount = 0;
+  let bunproKanjiCount = 0;
+  let joyoKanjiCount = 0;
+  let fullCoveredKanji = 0;
+  let partialCoveredKanji = 0;
+  let zeroRegularReadingKanji = 0;
+  let totalReadings = 0;
+  let activeReadings = 0;
+  let rareStagedReadings = 0;
+  let missingReadings = 0;
+  let uncoveredWithRawVocab = 0;
+  let onTotal = 0;
+  let onActive = 0;
+  let kunTotal = 0;
+  let kunActive = 0;
+
+  for (const ch of targetKanjis) {
+    const kEntry = WK_KANJI[ch];
+    if (!kEntry) continue;
+
+    const wkLevel = kEntry.wk || 0;
+    const isWk = wkLevel > 0;
+    const detail = dictIdx.kanjiDetailMap.get(ch);
+    const isJoyoOnly = !isWk && detail?.summary.firstLevel === 'joyo';
+    if (isWk) wkKanjiCount++;
+    else if (isJoyoOnly) joyoKanjiCount++;
+    else bunproKanjiCount++;
+
+    const tierKey = getReadingTierKey(wkLevel, isJoyoOnly);
+    const sourceLabel = isWk
+      ? `WK ${wkLevel}`
+      : detail?.summary.firstLevelLabel || 'Bunpro / Extra';
+    const source: 'wk' | 'bunpro' | 'joyo' = isWk ? 'wk' : isJoyoOnly ? 'joyo' : 'bunpro';
+    const inDictionary = Boolean(detail);
+
+    // Deduplicate KANJIDIC2 on/kun stems cleanly (excluding nanori, folding rendaku & sokuon variants)
+    const unvoicedKunStems = new Set<string>(
+      kEntry.kun
+        .filter((r) => !r.startsWith('-') && !PURE_RENDAKU_NON_HYPHEN.has(`${ch}:${katakanaToHiragana(r)}`))
+        .map(cleanReadingStem)
+        .filter(Boolean)
+    );
+    const onStemSet = new Set<string>(kEntry.on.map(cleanReadingStem).filter(Boolean));
+
+    const grouped = new Map<string, { type: 'on' | 'kun'; stem: string; raws: string[] }>();
+
+    for (const raw of kEntry.on) {
+      let stem = cleanReadingStem(raw);
+      if (!stem) continue;
+      if (stem.endsWith('っ') && onStemSet.has(`${stem.slice(0, -1)}う`)) {
+        stem = `${stem.slice(0, -1)}う`;
+      }
+      const key = `on:${stem}`;
+      const existing = grouped.get(key);
+      if (existing) {
+        if (!existing.raws.includes(raw)) existing.raws.push(raw);
+      } else {
+        grouped.set(key, { type: 'on', stem, raws: [raw] });
+      }
+    }
+
+    for (const raw of kEntry.kun) {
+      const hira = katakanaToHiragana(raw);
+      let stem = cleanReadingStem(raw);
+      if (!stem) continue;
+      if (
+        (raw.startsWith('-') || PURE_RENDAKU_NON_HYPHEN.has(`${ch}:${hira}`)) &&
+        REV_VOICED_FIRST[stem[0]]
+      ) {
+        const uv = REV_VOICED_FIRST[stem[0]]
+          .map((u) => u + stem.slice(1))
+          .find((candidate) => unvoicedKunStems.has(candidate));
+        if (uv) stem = uv;
+      }
+      if (hira.endsWith('.つ') && stem.endsWith('っ') && unvoicedKunStems.has(stem.slice(0, -1))) {
+        stem = stem.slice(0, -1);
+      }
+      const key = `kun:${stem}`;
+      const existing = grouped.get(key);
+      if (existing) {
+        if (!existing.raws.includes(raw)) existing.raws.push(raw);
+      } else {
+        grouped.set(key, { type: 'kun', stem, raws: [raw] });
+      }
+    }
+
+    const actForKanji = activeMap.get(ch);
+    const rareForKanji = rareRemovedMap.get(ch);
+    const rawCountForKanji = rawVocabReadingCount.get(ch);
+
+    const readings: KanjiReadingCoverageEntry[] = [];
+    let kOnTotal = 0;
+    let kOnActive = 0;
+    let kKunTotal = 0;
+    let kKunActive = 0;
+    let kRare = 0;
+    let kMissing = 0;
+    let hasUncoveredInRawVocab = false;
+
+    for (const g of grouped.values()) {
+      const actInfo = actForKanji?.get(g.stem);
+      const rareInfo = !actInfo ? rareForKanji?.get(g.stem) : undefined;
+      const status: ReadingCoverageStatus = actInfo
+        ? 'active'
+        : rareInfo
+          ? 'rare_removed'
+          : 'not_covered';
+      const rawVocabCount = rawCountForKanji?.get(g.stem) ?? 0;
+
+      if (g.type === 'on') {
+        kOnTotal++;
+        if (status === 'active') kOnActive++;
+      } else {
+        kKunTotal++;
+        if (status === 'active') kKunActive++;
+      }
+
+      if (status === 'rare_removed') kRare++;
+      else if (status === 'not_covered') kMissing++;
+
+      if (status !== 'active' && rawVocabCount > 0) {
+        hasUncoveredInRawVocab = true;
+        uncoveredWithRawVocab++;
+      }
+
+      readings.push({
+        stem: g.stem,
+        type: g.type,
+        rawNotations: g.raws,
+        status,
+        cardId: actInfo?.cardId ?? rareInfo?.cardId ?? null,
+        levelLabel: actInfo?.levelLabel ?? rareInfo?.levelLabel ?? null,
+        rawVocabCount,
+      });
+
+      if (status !== 'active') {
+        missingReadingItems.push({
+          key: `${ch}:${g.type}:${g.stem}`,
+          kanji: ch,
+          source,
+          tierKey,
+          sourceLabel,
+          wkLevel,
+          stem: g.stem,
+          type: g.type,
+          rawNotations: g.raws,
+          status,
+          rawVocabCount,
+          kanjiMeanings: kEntry.m,
+          inDictionary,
+        });
+      }
+    }
+
+    const kTotal = kOnTotal + kKunTotal;
+    const kActive = kOnActive + kKunActive;
+    const coveragePct = kTotal > 0 ? (kActive / kTotal) * 100 : 100;
+    const completeness: KanjiReadingCompleteness =
+      kActive >= kTotal ? 'full' : kActive > 0 ? 'partial' : 'none';
+
+    if (completeness === 'full') fullCoveredKanji++;
+    else if (completeness === 'partial') partialCoveredKanji++;
+    else zeroRegularReadingKanji++;
+
+    totalReadings += kTotal;
+    activeReadings += kActive;
+    rareStagedReadings += kRare;
+    missingReadings += kMissing;
+    onTotal += kOnTotal;
+    onActive += kOnActive;
+    kunTotal += kKunTotal;
+    kunActive += kKunActive;
+
+    const tRow = tierMap.get(tierKey);
+    if (tRow) {
+      tRow.kanjiCount++;
+      if (completeness === 'full') tRow.fullKanjiCount++;
+      else if (completeness === 'partial') tRow.partialKanjiCount++;
+      else tRow.zeroKanjiCount++;
+      tRow.totalReadings += kTotal;
+      tRow.activeReadings += kActive;
+      tRow.rareReadings += kRare;
+      tRow.missingReadings += kMissing;
+      tRow.onTotal += kOnTotal;
+      tRow.onActive += kOnActive;
+      tRow.kunTotal += kKunTotal;
+      tRow.kunActive += kKunActive;
+    }
+
+    kanjiItems.push({
+      kanji: ch,
+      source,
+      tierKey,
+      wkLevel,
+      sourceLabel,
+      meanings: kEntry.m,
+      onTotal: kOnTotal,
+      onActive: kOnActive,
+      kunTotal: kKunTotal,
+      kunActive: kKunActive,
+      totalReadings: kTotal,
+      activeReadings: kActive,
+      rareReadings: kRare,
+      missingReadings: kMissing,
+      coveragePct,
+      completeness,
+      hasUncoveredInRawVocab,
+      hasIrregularActiveCard: irregularKanjiSet.has(ch),
+      inDictionary,
+      readings,
+    });
+  }
+
+  for (const tRow of tierMap.values()) {
+    tRow.coveragePct =
+      tRow.totalReadings > 0 ? (tRow.activeReadings / tRow.totalReadings) * 100 : 100;
+  }
+
+  kanjiItems.sort((a, b) => {
+    const wkA = a.wkLevel > 0 ? a.wkLevel : 999;
+    const wkB = b.wkLevel > 0 ? b.wkLevel : 999;
+    if (wkA !== wkB) return wkA - wkB;
+    return a.kanji.localeCompare(b.kanji, 'ja');
+  });
+
+  missingReadingItems.sort((a, b) => {
+    if (b.rawVocabCount !== a.rawVocabCount) return b.rawVocabCount - a.rawVocabCount;
+    const wkA = a.wkLevel > 0 ? a.wkLevel : 999;
+    const wkB = b.wkLevel > 0 ? b.wkLevel : 999;
+    if (wkA !== wkB) return wkA - wkB;
+    return a.kanji.localeCompare(b.kanji, 'ja');
+  });
+
+  cachedReadingCoverageAnalytics = {
+    totalKanji: kanjiItems.length,
+    wkKanjiCount,
+    bunproKanjiCount,
+    joyoKanjiCount,
+    fullCoveredKanji,
+    partialCoveredKanji,
+    zeroRegularReadingKanji,
+    totalReadings,
+    activeReadings,
+    rareStagedReadings,
+    missingReadings,
+    uncoveredWithRawVocab,
+    coveragePct: totalReadings > 0 ? (activeReadings / totalReadings) * 100 : 100,
+    onTotal,
+    onActive,
+    onCoveragePct: onTotal > 0 ? (onActive / onTotal) * 100 : 100,
+    kunTotal,
+    kunActive,
+    kunCoveragePct: kunTotal > 0 ? (kunActive / kunTotal) * 100 : 100,
+    tierBreakdown: TIER_DEFS.map((t) => tierMap.get(t.key)!),
+    kanjiItems,
+    missingReadingItems,
+  };
+
+  return cachedReadingCoverageAnalytics;
 }
 
 

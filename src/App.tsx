@@ -2293,7 +2293,7 @@ export default function App() {
 
           {activeFlashcard && activeSentence && isRevealed && (
             <div className="absolute bottom-0 left-0 right-0 flex items-center justify-center gap-3 pointer-events-auto">
-              {activeFlashcard.wkLevel === 'yoji' ? (
+              {activeFlashcard.wkLevel === 'yoji' || activeFlashcard.wkLevel === 'joyo' ? (
                 <a
                   href={`https://jisho.org/word/${encodeURIComponent(
                     activeFlashcard.displayTerm

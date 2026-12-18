@@ -1,12 +1,14 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DATA_DIR = path.resolve(ROOT_DIR, 'src/data');
 
-const DATASET_VERSION = '12';
+const DATASET_VERSION = '16';
 const VERSION_FILE = path.join(DATA_DIR, '.dataset-version');
 
 const REQUIRED_FILES = [
@@ -14,10 +16,14 @@ const REQUIRED_FILES = [
   'wkBunproVocab.json',
   'bunproExtraVocab.json',
   'yojiVocab.json',
+  'joyoVocab.json',
   'tatoebaPool.json',
   'yojiTatoebaPool.json',
   'nadeshikoPool.json',
   'immersionKitPool.json',
+  'wiktionaryPool.json',
+  'tedPool.json',
+  'kfttPool.json',
   'wikiPlacePool.json',
   'kanjivgStrokes.json',
 ];
@@ -47,6 +53,7 @@ function hasKanji(str) {
 async function fetchBuffer(url) {
   const res = await fetch(url, {
     headers: { 'User-Agent': 'kotonoha-flashcards-setup' },
+    signal: AbortSignal.timeout(240000),
   });
   if (!res.ok) {
     throw new Error(`Failed to fetch ${url}: ${res.status} ${res.statusText}`);
@@ -177,8 +184,8 @@ function furiganaPartsToMarkup(parts) {
   return out;
 }
 
-function annotateSentence(sentence, surface, surfaceMarkup, furiganaByText) {
-  // Build token markup across sentence using longest greedy match against JmdictFurigana
+function annotateSentence(sentence, surface, surfaceMarkup, furiganaByText, extraFuriganaByText = null) {
+  // Build token markup across sentence using longest greedy match against JmdictFurigana (+ optional local ruby)
   const chars = Array.from(sentence);
   const surfaceCharsLen = surface ? Array.from(surface).length : 0;
   let out = '';
@@ -203,7 +210,7 @@ function annotateSentence(sentence, surface, surfaceMarkup, furiganaByText) {
     const maxLen = Math.min(8, chars.length - i);
     for (let len = maxLen; len >= 1; len--) {
       const sub = chars.slice(i, i + len).join('');
-      const fMarkup = furiganaByText.get(sub);
+      const fMarkup = (extraFuriganaByText && extraFuriganaByText.get(sub)) || furiganaByText.get(sub);
       if (fMarkup) {
         out += fMarkup;
         i += len;
@@ -458,7 +465,109 @@ const MUST_HAVE_EXTRA = [
   ['何時', 'いつ'],
 ];
 
-// Proper place-name vocabulary entries mapped to Japanese Wikipedia page title(s)
+// Curated standalone words and pairs closing missing Jōyō kanji gaps (one most-common reading per entry)
+const JOYO_GAP_CURATED = [
+  // Multi-missing-Jōyō pairs (each covers 2 missing Jōyō kanji)
+  ['瑠璃', 'るり'],
+  ['侯爵', 'こうしゃく'],
+  ['頓挫', 'とんざ'],
+  ['詔勅', 'しょうちょく'],
+  // Concrete solo nouns, numerals, and hard-to-match standalone kanji words
+  ['柿', 'かき'],
+  ['薪', 'まき'],
+  ['串', 'くし'],
+  ['臼', 'うす'],
+  ['翁', 'おきな'],
+  ['窯', 'かま'],
+  ['蚕', 'かいこ'],
+  ['繭', 'まゆ'],
+  ['畝', 'うね'],
+  ['麺', 'めん'],
+  ['斤', 'きん'],
+  ['厘', 'りん'],
+  ['丙', 'へい'],
+  ['壱', 'いち'],
+  ['弐', 'に'],
+  ['朕', 'ちん'],
+  // Standalone compounds and common verbs/adjectives covering remaining Jōyō kanji
+  ['怨恨', 'えんこん'],
+  ['謁見', 'えっけん'],
+  ['曽祖父', 'そうそふ'],
+  ['葛藤', 'かっとう'],
+  ['近畿', 'きんき'],
+  ['薫る', 'かおる'],
+  ['逓減', 'ていげん'],
+  ['痕跡', 'こんせき'],
+  ['捉える', 'とらえる'],
+  ['汎用', 'はんよう'],
+  ['危惧', 'きぐ'],
+  ['嫡子', 'ちゃくし'],
+  ['威嚇', 'いかく'],
+  ['余韻', 'よいん'],
+  ['硝酸', 'しょうさん'],
+  ['棺桶', 'かんおけ'],
+  ['儒教', 'じゅきょう'],
+  ['真摯', 'しんし'],
+  ['摩天楼', 'まてんろう'],
+  ['堆積', 'たいせき'],
+  ['褐色', 'かっしょく'],
+  ['駆逐', 'くちく'],
+  ['排斥', 'はいせき'],
+  ['今宵', 'こよい'],
+  ['頒布', 'はんぷ'],
+  ['選択肢', 'せんたくし'],
+  ['謄写版', 'とうしゃばん'],
+  ['後嗣', 'こうし'],
+  ['恣意', 'しい'],
+  ['抄本', 'しょうほん'],
+  ['旺盛', 'おうせい'],
+  ['冥福', 'めいふく'],
+  ['訃報', 'ふほう'],
+  ['畏敬', 'いけい'],
+  ['緻密', 'ちみつ'],
+  ['乞う', 'こう'],
+  ['勾配', 'こうばい'],
+  ['鍛冶', 'かじ'],
+  ['肥沃', 'ひよく'],
+  ['喝采', 'かっさい'],
+  ['刹那', 'せつな'],
+  ['拉致', 'らち'],
+  ['咽喉', 'いんこう'],
+  ['勃発', 'ぼっぱつ'],
+  ['僧侶', 'そうりょ'],
+  ['淫ら', 'みだら'],
+  ['右舷', 'うげん'],
+  ['梗塞', 'こうそく'],
+  ['羞恥心', 'しゅうちしん'],
+  ['貪欲', 'どんよく'],
+  ['天然痘', 'てんねんとう'],
+  ['比喩', 'ひゆ'],
+  ['虞美人草', 'ぐびじんそう'],
+  ['洞窟', 'どうくつ'],
+  ['初詣', 'はつもうで'],
+  ['甲状腺', 'こうじょうせん'],
+  ['詮索', 'せんさく'],
+  ['塑像', 'そぞう'],
+  ['毀損', 'きそん'],
+  ['戦慄', 'せんりつ'],
+  ['楷書', 'かいしょ'],
+  ['補填', 'ほてん'],
+  ['変貌', 'へんぼう'],
+  ['腫瘍', 'しゅよう'],
+  ['辛辣', 'しんらつ'],
+  ['遵守', 'じゅんしゅ'],
+  ['隠蔽', 'いんぺい'],
+  ['憧憬', 'どうけい'],
+  ['失踪', 'しっそう'],
+  ['骸骨', 'がいこつ'],
+  ['開墾', 'かいこん'],
+  ['覚醒', 'かくせい'],
+  ['俳諧', 'はいかい'],
+  ['禁錮', 'きんこ'],
+  ['御璽', 'ぎょじ'],
+];
+
+// Proper place-name and encyclopedic Jōyō vocabulary entries mapped to Japanese Wikipedia page title(s)
 const PLACE_WIKI_PAGES = [
   ['千葉', ['千葉県', '千葉市']],
   ['広島', ['広島県', '広島市']],
@@ -526,21 +635,62 @@ const PLACE_WIKI_PAGES = [
   ['エッフェル塔', ['エッフェル塔']],
   ['黒潮', ['黒潮']],
   ['欧米', ['欧米']],
+  // Hard-to-match / short Jōyō section words backed by Japanese Wikipedia
+  ['串', ['串', '串焼き']],
+  ['柿', ['カキノキ', '柿']],
+  ['薪', ['薪']],
+  ['臼', ['臼', '石臼']],
+  ['畝', ['畝', '畝 (単位)']],
+  ['斤', ['斤', '食パン']],
+  ['厘', ['厘']],
+  ['丙', ['十干', '丙']],
+  ['壱', ['大字 (数字)']],
+  ['弐', ['大字 (数字)', '弐']],
+  ['右舷', ['舷', '右舷']],
+  ['翁', ['翁']],
+  ['窯', ['窯']],
+  ['蚕', ['カイコ']],
+  ['繭', ['繭']],
+  ['侯爵', ['侯爵']],
+  ['瑠璃', ['瑠璃']],
+  ['謁見', ['謁見']],
+  ['御璽', ['御璽', '天皇御璽']],
+  ['楷書', ['楷書体']],
+  ['謄写版', ['謄写版']],
 ];
 
-function cleanWikiSentence(s) {
+function cleanWikiSentence(s, targetWord = '') {
+  // Guard against flattened disambiguation items like "白菊（しらぎく）花が白いキク..."
+  if (targetWord) {
+    const brokenAfterParen = new RegExp(
+      `^${escapeRegExp(targetWord)}[（(][^）)]*[）)](?![はがをにでとへもやの、。または])`
+    );
+    if (brokenAfterParen.test(s.trim())) return '';
+  }
   return s
     .replace(/\[[^\]]*\]/g, '')
-    .replace(/[（(](?:[^）)]*(?:[ぁ-ん]{2,}|[ァ-ヶー]{3,}|英語?:|旧字体:|ポルトガル語:|朝鮮語:)[^）)]*)[）)]/g, '')
+    .replace(/[（(][ぁ-んァ-ヶー・\s]{1,12}[）)]/g, '')
+    .replace(/[（(](?:[^）)]*(?:[ぁ-ん]{2,}|[ァ-ヶー]{3,}|英語?:|旧字体:|ポルトガル語:|朝鮮語:|簡体字|繁体字)[^）)]*)[）)]/g, '')
     .replace(/\s+/g, '')
     .replace(/^[、。・\s]+/, '')
     .trim();
 }
 
+function hasBalancedQuotes(s) {
+  return (
+    (s.match(/「/g) || []).length === (s.match(/」/g) || []).length &&
+    (s.match(/『/g) || []).length === (s.match(/』/g) || []).length
+  );
+}
+
 function extractWikiSentencesForPlace(extractText, targetWord) {
   if (!extractText || !targetWord) return [];
   const cleaned = extractText.replace(/^=+[^=]+=+\s*$/gm, '\n').replace(/\n+/g, '\n');
-  const strict = [];
+  if (/曖昧さ回避のためのページ|以下のいずれかを指す/.test(cleaned)) {
+    return [];
+  }
+  const strictBody = [];
+  const strictLead = [];
   const relaxed = [];
   const seen = new Set();
 
@@ -549,27 +699,43 @@ function extractWikiSentencesForPlace(extractText, targetWord) {
     if (!line || line.length < 12) continue;
     for (const rawS of line.split(/(?<=。)/)) {
       if (rawS.includes(' - ')) continue;
-      const s = cleanWikiSentence(rawS);
+      const s = cleanWikiSentence(rawS, targetWord);
       if (
+        !s ||
         !s.endsWith('。') ||
-        !s.includes(targetWord) ||
         seen.has(s) ||
-        /[=＝「『（）()]/.test(s) ||
-        /曖昧さ回避|リダイレクト|参照|一覧|出典|ISBN|以下の|下記|次のような|次の通り|から構成される|などとも呼ばれる/.test(s) ||
+        /[=＝（）()【】]/.test(s) ||
+        !hasBalancedQuotes(s) ||
+        /曖昧さ回避|リダイレクト|参照|一覧|出典|ISBN|以下の|下記|次のような|次の通り|から構成される|などとも呼ばれる|人名|名字|姓の一つ|固有名詞|の略称/.test(s) ||
         /^[0-9０-９]{4}年/.test(s)
       ) {
         continue;
       }
+      const matchIdx = s.indexOf(targetWord);
+      if (matchIdx < 0) continue;
+      // Boundary check so single-kanji words do not match inside unrelated compounds
+      const prev = matchIdx > 0 ? s[matchIdx - 1] : '';
+      const next = matchIdx + targetWord.length < s.length ? s[matchIdx + targetWord.length] : '';
+      if (KANJI_REGEX.test(prev) || KANJI_REGEX.test(next)) continue;
+      if (Array.from(targetWord).length === 1) {
+        const prevOk = prev === '' || !/[\u3041-\u3096\u30a1-\u30f6ー]/.test(prev) || /[はがをにでとへもやかの]/.test(prev);
+        const nextOk = next === '' || !/[\u3041-\u3096\u30a1-\u30f6ー]/.test(next) || /[はがをにでとへもやのだ]/.test(next);
+        if (!prevOk || !nextOk) continue;
+      }
       seen.add(s);
       if (s.length >= 14 && s.length <= 85) {
-        strict.push(s);
+        if (s.startsWith(`${targetWord}は`) || s.startsWith(`${targetWord}とは`)) {
+          strictLead.push(s);
+        } else {
+          strictBody.push(s);
+        }
       } else if (s.length >= 12 && s.length <= 120) {
         relaxed.push(s);
       }
     }
   }
 
-  return [...strict, ...relaxed];
+  return [...strictBody, ...strictLead, ...relaxed];
 }
 
 async function fetchWikipediaExtract(title) {
@@ -580,6 +746,7 @@ async function fetchWikipediaExtract(title) {
     headers: {
       'User-Agent': 'KotonohaFlashcards/1.0 (https://kotonoha-flashcards.example; educational)',
     },
+    signal: AbortSignal.timeout(15000),
   });
   if (!res.ok) return '';
   const text = await res.text();
@@ -589,9 +756,41 @@ async function fetchWikipediaExtract(title) {
   return page?.extract || '';
 }
 
+function buildJoyoKanjiOut(kanjiAllRaw) {
+  const joyoOut = {};
+  for (const [ch, entry] of Object.entries(kanjiAllRaw)) {
+    if (entry.grade === null || entry.grade === undefined || entry.grade > 8) continue;
+    joyoOut[ch] = {
+      c: ch,
+      g: entry.grade,
+      j: entry.jlpt_new ?? null,
+      f: entry.freq ?? null,
+      s: entry.strokes ?? 0,
+      wk: entry.wk_level || null,
+      on: entry.readings_on || [],
+      kun: entry.readings_kun || [],
+      m: entry.meanings || [],
+    };
+  }
+  return joyoOut;
+}
+
+async function ensureJoyoKanjiFile() {
+  const targetPath = path.join(DATA_DIR, 'joyoKanji.json');
+  if (fs.existsSync(targetPath) && fs.statSync(targetPath).size > 1000) return;
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const kanjiAllRaw = await fetchJson(
+    'https://raw.githubusercontent.com/davidluzgouveia/kanji-data/master/kanji.json'
+  );
+  const joyoOut = buildJoyoKanjiOut(kanjiAllRaw);
+  fs.writeFileSync(targetPath, JSON.stringify(joyoOut));
+  console.log(`[kotonoha] Generated joyoKanji.json (${Object.keys(joyoOut).length} Joyo kanji).`);
+}
+
 let pendingBuild = null;
 
 export async function ensureDatasets() {
+  await ensureJoyoKanjiFile();
   if (allDatasetsReady()) return;
   if (pendingBuild) return pendingBuild;
 
@@ -620,6 +819,7 @@ export async function ensureDatasets() {
       ),
     ]);
 
+    console.log('[kotonoha] Fetched core archives.');
     const openAnkiCsvs = allJlptCsvs.slice(0, 5);
     const openJlptCsvs = allJlptCsvs.slice(5, 10);
 
@@ -1102,7 +1302,27 @@ export async function ensureDatasets() {
       yojiVocab.push({ id: Number(w.id), w: wordText, r: readText, pos, g });
     }
 
-    // 6. wkKanji.json: all 2,026 WaniKani kanji (wk: 1..60) + all non-WK KANJIDIC2 kanji (wk: 0) used in vocab
+    // 5b. joyoVocab.json
+    const joyoVocab = [];
+    const seenJoyo = new Set();
+    let joyoSynthId = 995_000;
+    for (const [w, rRaw] of JOYO_GAP_CURATED) {
+      const r = katakanaToHiragana(rRaw);
+      const key = `${w}・${r}`;
+      if (seenJoyo.has(key)) continue;
+      seenJoyo.add(key);
+      const jm = jmdictByWordReading.get(key) || jmdictByWord.get(w);
+      const { pos, g } = extractPosAndGloss(jm);
+      joyoVocab.push({
+        id: jm ? Number(jm.id) : joyoSynthId++,
+        w,
+        r,
+        pos: pos || 'n',
+        g: g || w,
+      });
+    }
+
+    // 6. wkKanji.json: all WaniKani kanji (wk: 1..60), all Jōyō kanji, + non-WK KANJIDIC2 kanji used in vocab
     const wkKanjiOut = {};
     const addKanjiEntry = (ch, entry) => {
       const meanings = (
@@ -1119,9 +1339,11 @@ export async function ensureDatasets() {
     };
 
     for (const [ch, entry] of Object.entries(kanjiAllRaw)) {
-      if (entry.wk_level) addKanjiEntry(ch, entry);
+      if (entry.wk_level || (entry.grade !== null && entry.grade !== undefined && entry.grade <= 8)) {
+        addKanjiEntry(ch, entry);
+      }
     }
-    for (const list of [wkBunproVocab, bunproExtraVocab, yojiVocab]) {
+    for (const list of [wkBunproVocab, bunproExtraVocab, yojiVocab, joyoVocab]) {
       for (const item of list) {
         for (const ch of Array.from(item.w)) {
           if (KANJI_REGEX.test(ch) && !wkKanjiOut[ch] && kanjiAllRaw[ch]) {
@@ -1135,6 +1357,7 @@ export async function ensureDatasets() {
     }
 
     // 7. JmdictFurigana index for sentence markup
+    console.log('[kotonoha] Parsing JmdictFurigana & indexing JMdict sentences...');
     const jfRaw = extractTarGzFirstJson(furiganaTgz).replace(/^\uFEFF/, '');
     const jfList = JSON.parse(jfRaw);
     const furiganaByWordReading = new Map();
@@ -1153,7 +1376,7 @@ export async function ensureDatasets() {
 
     const readingByWord = new Map();
     const readingsSetByWord = new Map();
-    for (const v of [...wkBunproVocab, ...bunproExtraVocab, ...yojiVocab]) {
+    for (const v of [...wkBunproVocab, ...bunproExtraVocab, ...joyoVocab, ...yojiVocab]) {
       if (!readingByWord.has(v.w)) readingByWord.set(v.w, v.r);
       if (!readingsSetByWord.has(v.w)) readingsSetByWord.set(v.w, new Set());
       readingsSetByWord.get(v.w).add(v.r);
@@ -1162,6 +1385,7 @@ export async function ensureDatasets() {
     const targetWordsNormal = new Set([
       ...wkBunproVocab.map((v) => v.w),
       ...bunproExtraVocab.map((v) => v.w),
+      ...joyoVocab.map((v) => v.w),
     ]);
     const suruTargetsByStem = new Map();
     for (const tw of targetWordsNormal) {
@@ -1503,7 +1727,7 @@ export async function ensureDatasets() {
     }
 
     const glossByWord = new Map();
-    for (const v of [...wkBunproVocab, ...bunproExtraVocab]) {
+    for (const v of [...wkBunproVocab, ...bunproExtraVocab, ...joyoVocab]) {
       if (!glossByWord.has(v.w) && v.g) glossByWord.set(v.w, v.g);
     }
 
@@ -1848,11 +2072,34 @@ export async function ensureDatasets() {
       }
     }
 
-    // 7b. Japanese Wikipedia excerpts for proper place-name vocabulary (kanji form only, not kana)
+    // Load pre-bundled Nadeshiko & ImmersionKit pools so Wikipedia/Tatoeba/Wiktionary backfills know true existing coverage
+    const existingNadeshikoStr = fs.existsSync(path.join(DATA_DIR, 'nadeshikoPool.json'))
+      ? fs.readFileSync(path.join(DATA_DIR, 'nadeshikoPool.json'), 'utf-8')
+      : '{}';
+    const existingImmersionStr = fs.existsSync(path.join(DATA_DIR, 'immersionKitPool.json'))
+      ? fs.readFileSync(path.join(DATA_DIR, 'immersionKitPool.json'), 'utf-8')
+      : '{}';
+    const existingNadeshikoObj = JSON.parse(existingNadeshikoStr || '{}');
+    const existingImmersionObj = JSON.parse(existingImmersionStr || '{}');
+
+    const extraCountByWord = new Map();
+    for (const [k, arr] of Object.entries(existingNadeshikoObj)) {
+      const w = k.split('・')[0];
+      extraCountByWord.set(w, (extraCountByWord.get(w) || 0) + (Array.isArray(arr) ? arr.length : 0));
+    }
+    for (const [k, arr] of Object.entries(existingImmersionObj)) {
+      const w = k.split('・')[0];
+      extraCountByWord.set(w, (extraCountByWord.get(w) || 0) + (Array.isArray(arr) ? arr.length : 0));
+    }
+
+    // 7b. Step 3: Batched Japanese Wikipedia excerpts (place names + remaining <2-real kanji nouns/vocab)
     const wikiPlacePool = {};
 
     const activePlaces = PLACE_WIKI_PAGES.filter(
-      ([w]) => targetWordsNormal.has(w) && hasKanji(w) && (tatoebaPool[w]?.length || 0) < 2
+      ([w]) =>
+        targetWordsNormal.has(w) &&
+        hasKanji(w) &&
+        (tatoebaPool[w]?.length || 0) + (extraCountByWord.get(w) || 0) < 2
     );
 
     const wikiExtractCache = new Map();
@@ -1903,16 +2150,82 @@ export async function ensureDatasets() {
       }
     }
 
+    // Batch-fetch Japanese Wikipedia lead extracts (exintro=1, exlimit=20) for remaining <2-real kanji words
+    const wikiNounGapWords = [];
+    for (const w of targetWordsNormal) {
+      if (!hasKanji(w)) continue;
+      if (wikiPlacePool[w]?.length) continue;
+      const curCount = (tatoebaPool[w]?.length || 0) + (extraCountByWord.get(w) || 0);
+      if (curCount >= 2) continue;
+      wikiNounGapWords.push(w);
+    }
+
+    console.log(`[kotonoha] Step 7b: Fetching batched Wikipedia leads (${wikiNounGapWords.length} targets)...`);
+    for (let i = 0; i < wikiNounGapWords.length; i += 20) {
+      const chunk = wikiNounGapWords.slice(i, i + 20);
+      const url =
+        'https://ja.wikipedia.org/w/api.php?action=query&prop=extracts&exintro=1&exlimit=20&explaintext=1&redirects=1&format=json&titles=' +
+        encodeURIComponent(chunk.join('|'));
+      try {
+        const res = await fetch(url, {
+          headers: {
+            'User-Agent': 'KotonohaFlashcards/1.0 (https://kotonoha-flashcards.example; educational)',
+          },
+          signal: AbortSignal.timeout(15000),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const redirFromByTo = new Map();
+          for (const r of data.query?.redirects || []) {
+            if (!redirFromByTo.has(r.to)) redirFromByTo.set(r.to, []);
+            redirFromByTo.get(r.to).push(r.from);
+          }
+          for (const page of Object.values(data.query?.pages || {})) {
+            if (page.missing || !page.extract) continue;
+            if (!wikiExtractCache.has(page.title)) {
+              wikiExtractCache.set(page.title, page.extract);
+            }
+            const candidates = [page.title, ...(redirFromByTo.get(page.title) || [])];
+            for (const vocabWord of candidates) {
+              if (!targetWordsNormal.has(vocabWord) || wikiPlacePool[vocabWord]?.length) continue;
+              const extracted = extractWikiSentencesForPlace(page.extract, vocabWord);
+              if (extracted.length > 0) {
+                const vocabReading = readingByWord.get(vocabWord) || '';
+                const rawGloss = (glossByWord.get(vocabWord) || vocabWord).replace(/\s*\([^)]*\)/g, '').trim() || vocabWord;
+                const surfMarkup = buildStemMarkup(
+                  vocabWord,
+                  vocabReading,
+                  vocabWord,
+                  furiganaByWordReading,
+                  furiganaByText
+                );
+                wikiPlacePool[vocabWord] = extracted.slice(0, 3).map((sent) => [
+                  vocabWord,
+                  annotateSentence(sent, vocabWord, surfMarkup, furiganaByText),
+                  rawGloss,
+                ]);
+              }
+            }
+          }
+        }
+      } catch {
+        // Continue gracefully if Wikipedia batch request fails
+      }
+      if (i + 20 < wikiNounGapWords.length) {
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    }
+
     // Also ensure all primary Wikipedia pages in PLACE_WIKI_PAGES are cached for Pass 2 overlap
     const remainingWikiTitles = Array.from(
       new Set(
         PLACE_WIKI_PAGES.map(([, titles]) => titles[0]).filter((t) => !wikiExtractCache.has(t))
       )
     );
-    for (let i = 0; i < remainingWikiTitles.length; i += 4) {
-      await Promise.all(remainingWikiTitles.slice(i, i + 4).map((t) => getExtractCached(t)));
-      if (i + 4 < remainingWikiTitles.length) {
-        await new Promise((r) => setTimeout(r, 120));
+    for (let i = 0; i < remainingWikiTitles.length; i += 6) {
+      await Promise.all(remainingWikiTitles.slice(i, i + 6).map((t) => getExtractCached(t)));
+      if (i + 6 < remainingWikiTitles.length) {
+        await new Promise((r) => setTimeout(r, 100));
       }
     }
 
@@ -1922,6 +2235,7 @@ export async function ensureDatasets() {
     for (const ext of wikiExtractCache.values()) {
       if (!ext) continue;
       const cleaned = ext.replace(/^=+[^=]+=+\s*$/gm, '\n').replace(/\n+/g, '\n');
+      if (/曖昧さ回避のためのページ|以下のいずれかを指す/.test(cleaned)) continue;
       for (const para of cleaned.split('\n')) {
         const line = para.trim();
         if (!line || line.length < 14) continue;
@@ -1929,12 +2243,13 @@ export async function ensureDatasets() {
           if (rawS.includes(' - ')) continue;
           const s = cleanWikiSentence(rawS);
           if (
+            !s ||
             !s.endsWith('。') ||
             s.length < 14 ||
             s.length > 90 ||
             seenWikiSent.has(s) ||
-            /[=＝「『（）()]/.test(s) ||
-            /曖昧さ回避|リダイレクト|参照|一覧|出典|ISBN|以下の|下記|次のような|次の通り|から構成される|などとも呼ばれる/.test(s) ||
+            /[=＝「『（）()【】]/.test(s) ||
+            /曖昧さ回避|リダイレクト|参照|一覧|出典|ISBN|以下の|下記|次のような|次の通り|から構成される|などとも呼ばれる|人名|名字|姓の一つ/.test(s) ||
             /^[0-9０-９]{4}年/.test(s)
           ) {
             continue;
@@ -1946,7 +2261,7 @@ export async function ensureDatasets() {
     }
 
     const pass2Buckets = buildOverlapBucketsByFirstChar(
-      (w) => (tatoebaPool[w]?.length || 0) + (wikiPlacePool[w]?.length || 0) < 2
+      (w) => (tatoebaPool[w]?.length || 0) + (extraCountByWord.get(w) || 0) + (wikiPlacePool[w]?.length || 0) < 2
     );
     if (pass2Buckets.size > 0) {
       for (const sent of wikiOverlapSentences) {
@@ -1957,7 +2272,10 @@ export async function ensureDatasets() {
           const candidates = pass2Buckets.get(ch);
           if (candidates) {
             for (const w of candidates) {
-              const curTotal = (tatoebaPool[w]?.length || 0) + (wikiPlacePool[w]?.length || 0);
+              const curTotal =
+                (tatoebaPool[w]?.length || 0) +
+                (extraCountByWord.get(w) || 0) +
+                (wikiPlacePool[w]?.length || 0);
               if (curTotal >= 2) continue;
               if (!sent.startsWith(w, offset)) continue;
               if (!isSafeOverlapAt(w, sent, offset)) continue;
@@ -1972,10 +2290,518 @@ export async function ensureDatasets() {
         }
       }
     }
+    console.log(`[kotonoha] Step 7b done: ${Object.keys(wikiPlacePool).length} Wikipedia pools.`);
+
+    // 7c. Step 2: Full Tatoeba JP-EN exports + Kaikki Japanese Wiktionary JSONL backfill
+    console.log('[kotonoha] Step 7c: Indexing full Tatoeba + Kaikki Wiktionary...');
+    const wiktionaryPool = {};
+    const tmpSourcesDir = path.join(os.tmpdir(), 'kotonoha_sentence_sources');
+    const altSourcesDir = '/tmp/sentence_sources';
+    const cacheDir = fs.existsSync(altSourcesDir) ? altSourcesDir : tmpSourcesDir;
+    fs.mkdirSync(cacheDir, { recursive: true });
+
+    const isCleanExamplePair = (jpn, eng) => {
+      if (!jpn || !eng) return false;
+      if (jpn.length < 5 || jpn.length > 105) return false;
+      if (/\uFFFD/.test(jpn) || /\uFFFD/.test(eng)) return false;
+      return true;
+    };
+
+    const SURU_SUFFIX_RE = /^(?:する|して|した|したり|したら|します|しました|しません|しない|しなかった|できる|でき|され|し)/;
+    const isConjugatableWord = (w) =>
+      hasKanji(w) &&
+      (w.endsWith('する') ||
+        w.endsWith('る') ||
+        w.endsWith('う') ||
+        w.endsWith('く') ||
+        w.endsWith('ぐ') ||
+        w.endsWith('す') ||
+        w.endsWith('つ') ||
+        w.endsWith('ぬ') ||
+        w.endsWith('ぶ') ||
+        w.endsWith('む') ||
+        w.endsWith('い'));
+
+    const conjugatableTargets = [];
+    for (const w of targetWordsNormal) {
+      if (isConjugatableWord(w)) conjugatableTargets.push(w);
+    }
+
+    const buildActiveBuckets = (poolObj, maxPerWord, wordFilterFn = null, yojiPoolObj = yojiTatoebaPool, yojiFilterFn = null) => {
+      const exactBuckets = new Map();
+      const conjBuckets = new Map();
+      const yojiBuckets = new Map();
+
+      for (const w of targetWordsNormal) {
+        if (!hasKanji(w)) continue;
+        if ((poolObj[w]?.length || 0) >= maxPerWord) continue;
+        if (wordFilterFn && !wordFilterFn(w)) continue;
+        const first = Array.from(w)[0];
+        if (!exactBuckets.has(first)) exactBuckets.set(first, []);
+        exactBuckets.get(first).push(w);
+      }
+      for (const w of conjugatableTargets) {
+        if ((poolObj[w]?.length || 0) >= maxPerWord) continue;
+        if (wordFilterFn && !wordFilterFn(w)) continue;
+        const firstKanji = Array.from(w).find((c) => KANJI_REGEX.test(c));
+        if (!firstKanji) continue;
+        const stem = w.endsWith('する') ? w.slice(0, -2) : Array.from(w).slice(0, -1).join('');
+        if (!stem) continue;
+        if (!conjBuckets.has(firstKanji)) conjBuckets.set(firstKanji, []);
+        conjBuckets.get(firstKanji).push({ w, stem, isSuru: w.endsWith('する') });
+      }
+      for (const yw of targetWordsYoji) {
+        if ((yojiPoolObj[yw]?.length || 0) >= 3) continue;
+        if (yojiFilterFn && !yojiFilterFn(yw)) continue;
+        const first = Array.from(yw)[0];
+        if (!yojiBuckets.has(first)) yojiBuckets.set(first, []);
+        yojiBuckets.get(first).push(yw);
+      }
+
+      return { exactBuckets, conjBuckets, yojiBuckets };
+    };
+
+    const indexCorpusSentence = (poolObj, buckets, jpn, eng, localRubyMap, maxPerWord = 3, entryWord = '', yojiPoolObj = yojiTatoebaPool) => {
+      if (!isCleanExamplePair(jpn, eng)) return;
+      const chars = Array.from(jpn);
+      let offset = 0;
+
+      // Direct Wiktionary entry word match (including conjugated verbs/adjectives)
+      if (entryWord && targetWordsNormal.has(entryWord) && hasKanji(entryWord)) {
+        if ((poolObj[entryWord]?.length || 0) < maxPerWord) {
+          const r = readingByWord.get(entryWord) || '';
+          const usedSurf = jpn.includes(entryWord)
+            ? entryWord
+            : findConjugatedSurface(entryWord, r, jpn);
+          if (usedSurf && jpn.includes(usedSurf)) {
+            const surfMarkup = buildStemMarkup(entryWord, r, usedSurf, furiganaByWordReading, furiganaByText);
+            const markup = annotateSentence(jpn, usedSurf, surfMarkup, furiganaByText, localRubyMap);
+            addExample(poolObj, entryWord, [usedSurf, markup, eng]);
+          }
+        }
+      }
+
+      const { exactBuckets, conjBuckets, yojiBuckets } = buckets;
+
+      for (let ci = 0; ci < chars.length; ci++) {
+        const ch = chars[ci];
+
+        // Exact kanji word overlap match (swap-pop once full)
+        const exactArr = exactBuckets.get(ch);
+        if (exactArr && exactArr.length > 0) {
+          for (let i = 0; i < exactArr.length; ) {
+            const w = exactArr[i];
+            if ((poolObj[w]?.length || 0) >= maxPerWord) {
+              exactArr[i] = exactArr[exactArr.length - 1];
+              exactArr.pop();
+              continue;
+            }
+            if (jpn.startsWith(w, offset) && isSafeOverlapAt(w, jpn, offset)) {
+              const r = readingByWord.get(w) || '';
+              const surfMarkup = buildStemMarkup(w, r, w, furiganaByWordReading, furiganaByText);
+              const markup = annotateSentence(jpn, w, surfMarkup, furiganaByText, localRubyMap);
+              addExample(poolObj, w, [w, markup, eng]);
+              if ((poolObj[w]?.length || 0) >= maxPerWord) {
+                exactArr[i] = exactArr[exactArr.length - 1];
+                exactArr.pop();
+                continue;
+              }
+            }
+            i++;
+          }
+        }
+
+        // Conjugated verb / adjective / suru-verb match (swap-pop once full)
+        const conjArr = conjBuckets.get(ch);
+        if (conjArr && conjArr.length > 0) {
+          for (let i = 0; i < conjArr.length; ) {
+            const entry = conjArr[i];
+            const w = entry.w;
+            if ((poolObj[w]?.length || 0) >= maxPerWord) {
+              conjArr[i] = conjArr[conjArr.length - 1];
+              conjArr.pop();
+              continue;
+            }
+            if (jpn.startsWith(entry.stem, offset)) {
+              const r = readingByWord.get(w) || '';
+              let conj = null;
+              if (entry.isSuru) {
+                const m = SURU_SUFFIX_RE.exec(jpn.slice(offset + entry.stem.length));
+                conj = m ? entry.stem + m[0] : null;
+              } else {
+                conj = findConjugatedSurface(w, r, jpn.slice(offset, offset + w.length + 6));
+                if (conj && !jpn.startsWith(conj, offset)) conj = null;
+              }
+              if (conj && isSafeOverlapAt(conj, jpn, offset)) {
+                const surfMarkup = buildStemMarkup(w, r, conj, furiganaByWordReading, furiganaByText);
+                const markup = annotateSentence(jpn, conj, surfMarkup, furiganaByText, localRubyMap);
+                addExample(poolObj, w, [conj, markup, eng]);
+                if ((poolObj[w]?.length || 0) >= maxPerWord) {
+                  conjArr[i] = conjArr[conjArr.length - 1];
+                  conjArr.pop();
+                  continue;
+                }
+              }
+            }
+            i++;
+          }
+        }
+
+        // Yojijukugo match (swap-pop once full)
+        const yojiArr = yojiBuckets.get(ch);
+        if (yojiArr && yojiArr.length > 0) {
+          for (let i = 0; i < yojiArr.length; ) {
+            const yw = yojiArr[i];
+            if ((yojiPoolObj[yw]?.length || 0) >= 3) {
+              yojiArr[i] = yojiArr[yojiArr.length - 1];
+              yojiArr.pop();
+              continue;
+            }
+            if (jpn.startsWith(yw, offset)) {
+              const yr = readingByWord.get(yw) || '';
+              const surfMarkup = buildStemMarkup(yw, yr, yw, furiganaByWordReading, furiganaByText);
+              const markup = annotateSentence(jpn, yw, surfMarkup, furiganaByText, localRubyMap);
+              addExample(yojiPoolObj, yw, [yw, markup, eng]);
+              if ((yojiPoolObj[yw]?.length || 0) >= 3) {
+                yojiArr[i] = yojiArr[yojiArr.length - 1];
+                yojiArr.pop();
+                continue;
+              }
+            }
+            i++;
+          }
+        }
+
+        offset += ch.length;
+      }
+    };
+
+    // 7c-1. Full Tatoeba JP-EN exports (downloads.tatoeba.org)
+    try {
+      const linksBz = path.join(cacheDir, 'links.tsv.bz2');
+      const jpnBz = path.join(cacheDir, 'jpn.tsv.bz2');
+      const engBz = path.join(cacheDir, 'eng.tsv.bz2');
+      const tatPairsJsonl = path.join(cacheDir, 'tat_pairs.jsonl');
+
+      if (!fs.existsSync(tatPairsJsonl)) {
+        const downloads = [
+          [linksBz, 'https://downloads.tatoeba.org/exports/per_language/jpn/jpn-eng_links.tsv.bz2'],
+          [jpnBz, 'https://downloads.tatoeba.org/exports/per_language/jpn/jpn_sentences.tsv.bz2'],
+          [engBz, 'https://downloads.tatoeba.org/exports/per_language/eng/eng_sentences.tsv.bz2'],
+        ];
+        for (const [dest, url] of downloads) {
+          if (!fs.existsSync(dest)) {
+            const buf = await fetchBuffer(url);
+            fs.writeFileSync(dest, buf);
+          }
+        }
+        execFileSync('python3', [
+          '-c',
+          `import bz2, json\nlinks, eng_ids = {}, set()\nwith bz2.open(${JSON.stringify(linksBz)}, 'rt', encoding='utf-8') as f:\n  for l in f:\n    p = l.rstrip('\\n').split('\\t')\n    if len(p)>=2 and p[0] not in links:\n      links[p[0]] = p[1]; eng_ids.add(p[1])\neng_map = {}\nwith bz2.open(${JSON.stringify(engBz)}, 'rt', encoding='utf-8') as f:\n  for l in f:\n    p = l.rstrip('\\n').split('\\t')\n    if len(p)>=3 and p[0] in eng_ids:\n      eng_map[p[0]] = p[2]\nwith bz2.open(${JSON.stringify(jpnBz)}, 'rt', encoding='utf-8') as jf, open(${JSON.stringify(tatPairsJsonl)}, 'w', encoding='utf-8') as out:\n  for l in jf:\n    p = l.rstrip('\\n').split('\\t')\n    if len(p)>=3:\n      e = eng_map.get(links.get(p[0], ''))\n      if e:\n        out.write(json.dumps({'jpn': p[2], 'eng': e}, ensure_ascii=False)+'\\n')\n`,
+        ]);
+      }
+
+      if (fs.existsSync(tatPairsJsonl)) {
+        const tatBuckets = buildActiveBuckets(tatoebaPool, 3);
+        const lines = fs.readFileSync(tatPairsJsonl, 'utf8').split('\n');
+        for (const line of lines) {
+          if (!line) continue;
+          const { jpn, eng } = JSON.parse(line);
+          indexCorpusSentence(tatoebaPool, tatBuckets, jpn, eng, null, 3);
+        }
+      }
+      console.log(`[kotonoha] Step 7c-1 done: ${Object.keys(tatoebaPool).length} Tatoeba pools, ${Object.keys(yojiTatoebaPool).length} Yoji pools.`);
+    } catch (err) {
+      console.warn('[kotonoha] Full Tatoeba export step skipped:', err?.message || err);
+    }
+
+    // 7c-2. Kaikki Japanese Wiktionary JSONL (kaikki.org)
+    try {
+      const kaikkiJsonl = path.join(cacheDir, 'kaikki_ja.jsonl');
+      const kaikkiExamplesJsonl = path.join(cacheDir, 'kaikki_examples.jsonl');
+      if (!fs.existsSync(kaikkiExamplesJsonl)) {
+        if (!fs.existsSync(kaikkiJsonl)) {
+          const buf = await fetchBuffer('https://kaikki.org/dictionary/Japanese/kaikki.org-dictionary-Japanese.jsonl');
+          fs.writeFileSync(kaikkiJsonl, buf);
+        }
+        execFileSync('python3', [
+          '-c',
+          `import json\nseen = set()\nwith open(${JSON.stringify(kaikkiJsonl)}, 'r', encoding='utf-8') as kf, open(${JSON.stringify(kaikkiExamplesJsonl)}, 'w', encoding='utf-8') as out:\n  for l in kf:\n    try: o = json.loads(l)\n    except: continue\n    w = o.get('word', '')\n    for s in o.get('senses', []):\n      for ex in s.get('examples', []):\n        j = (ex.get('text') or '').strip()\n        e = (ex.get('english') or ex.get('translation') or '').strip()\n        if not j or not e or len(j) < 5 or len(j) > 110 or j in seen: continue\n        seen.add(j)\n        out.write(json.dumps({'word': w, 'jpn': j, 'eng': e, 'ruby': ex.get('ruby') or []}, ensure_ascii=False)+'\\n')\n`,
+        ]);
+      }
+
+      if (fs.existsSync(kaikkiExamplesJsonl)) {
+        const wikiBuckets = buildActiveBuckets(wiktionaryPool, 3);
+        const lines = fs.readFileSync(kaikkiExamplesJsonl, 'utf8').split('\n');
+        for (const line of lines) {
+          if (!line) continue;
+          const { word, jpn, eng, ruby } = JSON.parse(line);
+          let localRuby = null;
+          if (Array.isArray(ruby) && ruby.length > 0) {
+            localRuby = new Map();
+            for (const pair of ruby) {
+              if (Array.isArray(pair) && pair.length >= 2 && hasKanji(pair[0]) && pair[1]) {
+                localRuby.set(pair[0], `[${pair[0]}|${katakanaToHiragana(String(pair[1]))}]`);
+              }
+            }
+          }
+          indexCorpusSentence(wiktionaryPool, wikiBuckets, jpn, eng, localRuby, 3, word);
+        }
+      }
+      console.log(`[kotonoha] Step 7c-2 done: ${Object.keys(wiktionaryPool).length} Wiktionary pools, ${Object.keys(yojiTatoebaPool).length} Yoji pools.`);
+    } catch (err) {
+      console.warn('[kotonoha] Kaikki Wiktionary step skipped:', err?.message || err);
+    }
+
+    // Helper to validate & clean parallel JP-EN lines (TED2020 & KFTT)
+    const cleanParallelPair = (jpnRaw, engRaw) => {
+      if (!jpnRaw || !engRaw) return null;
+      const jpn = jpnRaw.trim().replace(/[（(][ぁ-んァ-ヶー・\s]{1,12}[）)]/g, '');
+      const eng = engRaw.trim();
+      if (jpn.length < 8 || jpn.length > 105 || eng.length < 6 || eng.length > 260) return null;
+      if (/\uFFFD/.test(jpn) || /\uFFFD/.test(eng)) return null;
+      if (/(?:--|[（）()【】=＝■◆※｜]|ISBN|ISSN|http)/.test(jpn)) return null;
+      if (!/(?:。|！|？)$/.test(jpn)) return null;
+      if (!hasBalancedQuotes(jpn)) return null;
+      return { jpn, eng };
+    };
+
+    const tedPool = {};
+    const kfttPool = {};
+
+    // 7c-3. OPUS TED2020 JP-EN corpus (spoken/natural bilingual sentences for <4-real vocab & <3 Yoji)
+    try {
+      const tedZip = path.join(cacheDir, 'ted2020.zip');
+      const tedJa = path.join(cacheDir, 'TED2020.en-ja.ja');
+      const tedEn = path.join(cacheDir, 'TED2020.en-ja.en');
+      if (!fs.existsSync(tedJa) || !fs.existsSync(tedEn)) {
+        if (!fs.existsSync(tedZip)) {
+          const buf = await fetchBuffer('https://object.pouta.csc.fi/OPUS-TED2020/v1/moses/en-ja.txt.zip');
+          fs.writeFileSync(tedZip, buf);
+        }
+        execFileSync('unzip', ['-oq', tedZip, 'TED2020.en-ja.ja', 'TED2020.en-ja.en', '-d', cacheDir]);
+      }
+
+      if (fs.existsSync(tedJa) && fs.existsSync(tedEn)) {
+        const tedBuckets = buildActiveBuckets(
+          tedPool,
+          3,
+          (w) =>
+            (tatoebaPool[w]?.length || 0) +
+              (wiktionaryPool[w]?.length || 0) +
+              (extraCountByWord.get(w) || 0) <
+            4,
+          tedPool,
+          (yw) => (yojiTatoebaPool[yw]?.length || 0) < 3
+        );
+        const jaLines = fs.readFileSync(tedJa, 'utf8').split('\n');
+        const enLines = fs.readFileSync(tedEn, 'utf8').split('\n');
+        const len = Math.min(jaLines.length, enLines.length);
+        for (let idx = 0; idx < len; idx++) {
+          const pair = cleanParallelPair(jaLines[idx], enLines[idx]);
+          if (!pair) continue;
+          indexCorpusSentence(tedPool, tedBuckets, pair.jpn, pair.eng, null, 3, '', tedPool);
+        }
+      }
+      console.log(`[kotonoha] Step 7c-3 done: ${Object.keys(tedPool).length} TED2020 pools.`);
+    } catch (err) {
+      console.warn('[kotonoha] TED2020 step skipped:', err?.message || err);
+    }
+
+    // 7c-4. KFTT (Kyoto Free Translation Task — Kyoto Wikipedia JP-EN for <4-real vocab & <3 Yoji)
+    try {
+      const kfttTgz = path.join(cacheDir, 'kftt.tar.gz');
+      const kfttOrigDir = path.join(cacheDir, 'kftt-data-1.0', 'data', 'orig');
+      if (!fs.existsSync(path.join(kfttOrigDir, 'kyoto-train.ja'))) {
+        if (!fs.existsSync(kfttTgz)) {
+          const buf = await fetchBuffer('https://www.phontron.com/kftt/download/kftt-data-1.0.tar.gz');
+          fs.writeFileSync(kfttTgz, buf);
+        }
+        execFileSync('tar', ['-xzf', kfttTgz, '-C', cacheDir]);
+      }
+
+      if (fs.existsSync(path.join(kfttOrigDir, 'kyoto-train.ja'))) {
+        const kfttBuckets = buildActiveBuckets(
+          kfttPool,
+          3,
+          (w) =>
+            (tatoebaPool[w]?.length || 0) +
+              (wiktionaryPool[w]?.length || 0) +
+              (tedPool[w]?.length || 0) +
+              (extraCountByWord.get(w) || 0) <
+            4,
+          kfttPool,
+          (yw) => (yojiTatoebaPool[yw]?.length || 0) + (tedPool[yw]?.length || 0) < 3
+        );
+        for (const split of ['train', 'dev', 'tune', 'test']) {
+          const jf = path.join(kfttOrigDir, `kyoto-${split}.ja`);
+          const ef = path.join(kfttOrigDir, `kyoto-${split}.en`);
+          if (!fs.existsSync(jf) || !fs.existsSync(ef)) continue;
+          const jaLines = fs.readFileSync(jf, 'utf8').split('\n');
+          const enLines = fs.readFileSync(ef, 'utf8').split('\n');
+          const len = Math.min(jaLines.length, enLines.length);
+          for (let idx = 0; idx < len; idx++) {
+            const pair = cleanParallelPair(jaLines[idx], enLines[idx]);
+            if (!pair) continue;
+            indexCorpusSentence(kfttPool, kfttBuckets, pair.jpn, pair.eng, null, 3, '', kfttPool);
+          }
+        }
+      }
+      console.log(`[kotonoha] Step 7c-4 done: ${Object.keys(kfttPool).length} KFTT pools.`);
+    } catch (err) {
+      console.warn('[kotonoha] KFTT step skipped:', err?.message || err);
+    }
+
+    // Inherit any newly gained sibling / suru-stem examples into still-thin targets across pools
+    const inheritForPool = (poolObj) => {
+      for (const surface of targetWordsNormal) {
+        if ((poolObj[surface]?.length || 0) >= 2) continue;
+        for (const sib of okuriSiblingsByWord.get(surface) || []) {
+          for (const tuple of poolObj[sib] || []) {
+            if ((poolObj[surface]?.length || 0) >= 2) break;
+            addExample(poolObj, surface, tuple);
+          }
+        }
+        if ((poolObj[surface]?.length || 0) < 2 && surface.endsWith('する') && hasKanji(surface.slice(0, -2))) {
+          const stem = surface.slice(0, -2);
+          for (const tuple of poolObj[stem] || []) {
+            if ((poolObj[surface]?.length || 0) >= 2) break;
+            addExample(poolObj, surface, tuple);
+          }
+        }
+      }
+    };
+    inheritForPool(tatoebaPool);
+    inheritForPool(wiktionaryPool);
+    inheritForPool(tedPool);
+    inheritForPool(kfttPool);
+
+    // 7d. Targeted ImmersionKit v2 backfill ONLY for words still at 0 real sentences across all pools
+    const ikCacheFile = path.join(cacheDir, 'immersion_v2_cache.json');
+    let ikCache = {};
+    if (fs.existsSync(ikCacheFile)) {
+      try {
+        ikCache = JSON.parse(fs.readFileSync(ikCacheFile, 'utf8'));
+      } catch {
+        ikCache = {};
+      }
+    }
+
+    const totalRealForWord = (w) =>
+      (tatoebaPool[w]?.length || 0) +
+      (extraCountByWord.get(w) || 0) +
+      (wiktionaryPool[w]?.length || 0) +
+      (tedPool[w]?.length || 0) +
+      (kfttPool[w]?.length || 0) +
+      (wikiPlacePool[w]?.length || 0);
+
+    const wkWordSet = new Set(wkBunproVocab.map((v) => v.w));
+    const remainingZeroWords = [];
+    for (const w of targetWordsNormal) {
+      if (!hasKanji(w)) continue;
+      if (totalRealForWord(w) === 0) remainingZeroWords.push(w);
+    }
+    remainingZeroWords.sort(
+      (a, b) => Number(wkWordSet.has(b)) - Number(wkWordSet.has(a)) || a.length - b.length
+    );
+
+    const cleanIkText = (raw) =>
+      (raw || '')
+        .replace(/<br\s*\/?>/gi, ' ')
+        .replace(/《[^》]*》/g, '')
+        .replace(/[（(][^）)]*[）)]/g, '')
+        .replace(/\s+/g, '')
+        .trim();
+
+    if (remainingZeroWords.length > 0) {
+      console.log(`[kotonoha] Step 7d: Querying ImmersionKit v2 for ${Math.min(remainingZeroWords.length, 90)} of ${remainingZeroWords.length} remaining zero-real words...`);
+      let fetchedCount = 0;
+      for (const w of remainingZeroWords.slice(0, 90)) {
+        let examples = ikCache[w];
+        if (!examples) {
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              const url = 'https://apiv2.immersionkit.com/search?q=' + encodeURIComponent(w);
+              const res = await fetch(url, {
+                headers: { 'User-Agent': 'Mozilla/5.0' },
+                signal: AbortSignal.timeout(8000),
+              });
+              if (res.status === 429) {
+                await new Promise((r) => setTimeout(r, 3500));
+                continue;
+              }
+              if (res.ok) {
+                const json = await res.json();
+                examples = (json.examples || [])
+                  .slice(0, 10)
+                  .map((ex) => ({
+                    sentence: ex.sentence || '',
+                    translation: (ex.translation || '').replace(/<br\s*\/?>/gi, ' ').trim(),
+                  }));
+                ikCache[w] = examples;
+                fetchedCount++;
+                if (fetchedCount % 10 === 0) {
+                  try {
+                    fs.writeFileSync(ikCacheFile, JSON.stringify(ikCache));
+                  } catch {
+                    // Ignore intermediate cache write errors
+                  }
+                }
+              }
+              break;
+            } catch {
+              break;
+            }
+          }
+          await new Promise((r) => setTimeout(r, 1200));
+        }
+
+        if (!Array.isArray(examples) || examples.length === 0) continue;
+        const wrList = [...wkBunproVocab, ...bunproExtraVocab, ...joyoVocab].filter((v) => v.w === w);
+        const wReading = readingByWord.get(w) || '';
+
+        for (const ex of examples) {
+          const sent = cleanIkText(ex.sentence);
+          const eng = (ex.translation || '').trim();
+          if (!sent || !eng || sent.length < 4 || sent.length > 105) continue;
+
+          let matchedSurf = null;
+          const idx = sent.indexOf(w);
+          if (idx >= 0 && isSafeOverlapAt(w, sent, idx)) {
+            matchedSurf = w;
+          } else {
+            const conj = findConjugatedSurface(w, wReading, sent);
+            if (conj) {
+              const cIdx = sent.indexOf(conj);
+              if (cIdx >= 0 && isSafeOverlapAt(conj, sent, cIdx)) {
+                matchedSurf = conj;
+              }
+            }
+          }
+          if (!matchedSurf) continue;
+
+          for (const v of wrList) {
+            const key = `${v.w}・${v.r}`;
+            const surfMarkup = buildStemMarkup(v.w, v.r, matchedSurf, furiganaByWordReading, furiganaByText);
+            const markup = annotateSentence(sent, matchedSurf, surfMarkup, furiganaByText);
+            addExample(existingImmersionObj, key, [matchedSurf, markup, eng]);
+          }
+        }
+      }
+      if (fetchedCount > 0) {
+        try {
+          fs.writeFileSync(ikCacheFile, JSON.stringify(ikCache));
+        } catch {
+          // Ignore cache write errors
+        }
+      }
+    }
+
+    const updatedImmersionStr = JSON.stringify(existingImmersionObj);
 
     // 8. KanjiVG strokes
     const usedKanjiSet = new Set(Object.keys(wkKanjiOut));
-    for (const list of [wkBunproVocab, bunproExtraVocab, yojiVocab]) {
+    for (const list of [wkBunproVocab, bunproExtraVocab, yojiVocab, joyoVocab]) {
       for (const item of list) {
         for (const ch of Array.from(item.w)) {
           if (KANJI_REGEX.test(ch)) usedKanjiSet.add(ch);
@@ -2009,21 +2835,24 @@ export async function ensureDatasets() {
     }
 
     fs.writeFileSync(path.join(DATA_DIR, 'wkKanji.json'), JSON.stringify(wkKanjiOut));
+    fs.writeFileSync(path.join(DATA_DIR, 'joyoKanji.json'), JSON.stringify(buildJoyoKanjiOut(kanjiAllRaw)));
     fs.writeFileSync(path.join(DATA_DIR, 'wkBunproVocab.json'), JSON.stringify(wkBunproVocab));
     fs.writeFileSync(path.join(DATA_DIR, 'bunproExtraVocab.json'), JSON.stringify(bunproExtraVocab));
     fs.writeFileSync(path.join(DATA_DIR, 'yojiVocab.json'), JSON.stringify(yojiVocab));
+    fs.writeFileSync(path.join(DATA_DIR, 'joyoVocab.json'), JSON.stringify(joyoVocab));
     fs.writeFileSync(path.join(DATA_DIR, 'tatoebaPool.json'), JSON.stringify(tatoebaPool));
     fs.writeFileSync(path.join(DATA_DIR, 'yojiTatoebaPool.json'), JSON.stringify(yojiTatoebaPool));
-    const existingNadeshiko = fs.existsSync(path.join(DATA_DIR, 'nadeshikoPool.json')) ? fs.readFileSync(path.join(DATA_DIR, 'nadeshikoPool.json'), 'utf-8') : '{}';
-    const existingImmersion = fs.existsSync(path.join(DATA_DIR, 'immersionKitPool.json')) ? fs.readFileSync(path.join(DATA_DIR, 'immersionKitPool.json'), 'utf-8') : '{}';
-    fs.writeFileSync(path.join(DATA_DIR, 'nadeshikoPool.json'), existingNadeshiko);
-    fs.writeFileSync(path.join(DATA_DIR, 'immersionKitPool.json'), existingImmersion);
+    fs.writeFileSync(path.join(DATA_DIR, 'nadeshikoPool.json'), existingNadeshikoStr);
+    fs.writeFileSync(path.join(DATA_DIR, 'immersionKitPool.json'), updatedImmersionStr);
+    fs.writeFileSync(path.join(DATA_DIR, 'wiktionaryPool.json'), JSON.stringify(wiktionaryPool));
+    fs.writeFileSync(path.join(DATA_DIR, 'tedPool.json'), JSON.stringify(tedPool));
+    fs.writeFileSync(path.join(DATA_DIR, 'kfttPool.json'), JSON.stringify(kfttPool));
     fs.writeFileSync(path.join(DATA_DIR, 'wikiPlacePool.json'), JSON.stringify(wikiPlacePool));
     fs.writeFileSync(path.join(DATA_DIR, 'kanjivgStrokes.json'), JSON.stringify(strokesOut));
     fs.writeFileSync(VERSION_FILE, DATASET_VERSION);
 
     console.log(
-      `[kotonoha] Datasets ready (${Object.keys(wkKanjiOut).length} kanji, ${wkBunproVocab.length} WK/core vocab, ${bunproExtraVocab.length} JLPT/Bunpro extra vocab, ${Object.keys(tatoebaPool).length} sentence pools, ${Object.keys(wikiPlacePool).length} place Wikipedia pools).`
+      `[kotonoha] Datasets ready (${Object.keys(wkKanjiOut).length} kanji, ${wkBunproVocab.length} WK/core vocab, ${bunproExtraVocab.length} JLPT/Bunpro extra vocab, ${joyoVocab.length} Jōyō vocab, ${Object.keys(tatoebaPool).length} Tatoeba pools, ${Object.keys(wiktionaryPool).length} Wiktionary pools, ${Object.keys(tedPool).length} TED pools, ${Object.keys(kfttPool).length} KFTT pools, ${Object.keys(wikiPlacePool).length} Wikipedia pools).`
     );
   })().finally(() => {
     pendingBuild = null;

@@ -12,12 +12,12 @@ Goal: Strengthen kanji mastery through **real-paper handwriting practice**, maxi
 - [x] **Safe kana fallback expansion on `0`-sentence cards** *(Completed in v12 — reduced `0`-real gaps from `258` to `231`, raising coverage to `3,910 / 4,141` (`94.4%`) and `2+` real sentences to `3,454`, with `18,349` Tatoeba entries)*
   - Match pure-kana surfaces inside same-concept JMdict examples (`w.kanji` ↔ `w.kana`, including alternate-kanji siblings whose standard form uses kana/another kanji, e.g., `伯母さん` ↔ `おばさん`, `伯父さん` ↔ `おじさん`).
   - Search `allRealSentences` (JMdict + OpenJLPT) for `>= 3`-mora kana readings on remaining `0`-sentence words using strict particle/non-kana boundaries plus `uk` tag or English gloss overlap guard (including conjugated verb/adjective kana surfaces).
-- [ ] **Extend Japanese Wikipedia sentence extraction to concrete nouns (`pos === 'n'`)**
-  - Expand `PLACE_WIKI_PAGES` / fetcher logic in `scripts/ensureData.mjs` beyond place names to remaining `0`-real concrete nouns (e.g., `昆布`, `若布`, `襖`, `禅寺`, `短刀`, `手拭い`, `小文字`, `濠`) and run Pass 2 overlap across those newly fetched articles.
-- [ ] **Import open parallel & public-domain JP–EN / Japanese corpora**
-  - Evaluate **KFTT (Kyoto Free Translation Task)** / **WikiMatrix (JP–EN)** for aligned Japanese + English translations on cultural/historical nouns (`禅寺`, `短刀`, `襖`).
-  - Evaluate **Aozora Bunko (青空文庫)** for public-domain literary examples covering late-WK and Bunpro N1 kanji (`濠`, `佚`, `勇む`, `清む`).
-  - Evaluate concise Japanese Wikipedia lead definitions (`Xとは〜である`) or Wiktionary examples for standalone dictionary nouns.
+- [x] **Extend Japanese Wikipedia sentence extraction to concrete nouns & gap vocab** *(Completed in v13)*
+  - Expanded Step `7b` in `scripts/ensureData.mjs` beyond `PLACE_WIKI_PAGES` with batched Japanese Wikipedia (`exintro=1`, `exlimit=20`) lead extraction plus Pass 2 overlap (`1,867` Wikipedia pools), adding disambiguation/compound boundary guards.
+- [x] **Import full Tatoeba JP–EN & Kaikki Japanese Wiktionary corpora** *(Completed in v13)*
+  - Indexed the full Tatoeba JP–EN exports (`downloads.tatoeba.org`, `8,654` word pools + `390` Yoji pools) and Kaikki Japanese Wiktionary examples (`6,504` word pools with `ruby` furigana).
+- [x] **Additional bilingual backfills (`OPUS TED2020`, `KFTT`, & targeted `ImmersionKit v2`)** *(Completed in v14)*
+  - Indexed OPUS TED2020 spoken JP–EN transcripts (`816` pools), KFTT Kyoto Wikipedia JP–EN translations (`2,820` pools), and targeted `ImmersionKit v2` backfills with strict boundary validation for remaining zero-real gap vocabulary.
 
 ---
 
